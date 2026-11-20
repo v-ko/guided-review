@@ -1114,6 +1114,49 @@ async function run() {
     );
     assert.equal(await fs.readFile(notes, "utf8"), "New text\n");
 
+    // Replacements expanded to whole blocks still colour matches and edits, not just a grey site.
+    await fs.writeFile(
+      notes,
+      "## Review changes\n\nKnowledge base stays wiki like and human readable.\n\n## Task execution\n\nFrozen context speeds up stereotypical suggestions. This sentence stays.\n",
+    );
+    const blockReplacements = await invokeTool("guidedReview_addSuggestions", {
+      session,
+      suggestions: [
+        {
+          from: "Review changes",
+          to: "human readable.",
+          replacement:
+            "## Review changes\n\nBiomeds keep the knowledge base wiki like and human readable.",
+        },
+        {
+          kind: "edit",
+          from: "Task execution",
+          to: "stereotypical suggestions.",
+          replacement:
+            "## Task execution\n\nFrozen context speeds up repetitive suggestions.",
+        },
+      ],
+    });
+    assert.deepEqual(blockReplacements.rejected, []);
+    const [layoutBlockId, editBlockId] = blockReplacements.added;
+    await waitFor(
+      () =>
+        page.client.evaluate(
+          `document.querySelector('#document h2.site-${layoutBlockId}') &&
+       document.querySelector('#document .site-${layoutBlockId} mark.match') &&
+       document.querySelector('.card[data-id="${layoutBlockId}"] .replacement mark.match') &&
+       document.querySelector('#document .site-${editBlockId} mark.removed')?.textContent === 'stereotypical' &&
+       document.querySelectorAll('#document mark.removed').length === 1 &&
+       document.querySelector('.card[data-id="${editBlockId}"] .replacement mark.added')?.textContent === 'repetitive'`,
+          page.contextId,
+        ),
+      "coloured matches and edits in block-level replacements",
+    );
+    await invokeTool("guidedReview_removeSuggestions", {
+      session,
+      ids: blockReplacements.added,
+    });
+
     // Keep the visible document stable while diagrams are rebuilt for new cards and accepts.
     const diagram = "```mermaid\nflowchart TD\n  A[Start] --> B[Finish]\n```\n";
     await fs.writeFile(

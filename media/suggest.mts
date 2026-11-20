@@ -639,6 +639,8 @@ async function render(
       const { from, to } = suggestion;
       if (suggestion.problems.length || from === undefined || to === undefined)
         return;
+      let start: [number, number];
+      let end: [number, number];
       if (suggestion.target?.structural) {
         const target = suggestion.target;
         let sites = [
@@ -677,17 +679,44 @@ async function render(
             container?.prepend(badge);
           }
         }
-        return;
+        // The sites are already greyed whole; their text still gets matched below.
+        const inside = index.nodes.flatMap((node, n) =>
+          sites.some((site) => site.contains(node)) ? [n] : [],
+        );
+        if (!inside.length) return;
+        const first = inside[0];
+        const last = inside[inside.length - 1];
+        const lastNode = index.nodes[last];
+        const lastEnd =
+          index.offsets[last] +
+          (lastNode instanceof Text
+            ? lastNode.data.length
+            : (lastNode.dataset.anchorSource?.length ?? 0));
+        start = [index.offsets[first], index.offsets[first]];
+        end = [lastEnd, lastEnd];
+        // Paragraphs are not widened to whole blocks, so their unreplaced text stays out of the comparison.
+        const quotedStart = findQuote(index.text, from, start[0]);
+        const anchored = quotedStart && quotedStart[1] <= lastEnd;
+        if (anchored && sites[0].tagName === "P") start = quotedStart;
+        const quotedEnd =
+          anchored && sites[sites.length - 1].tagName === "P"
+            ? findQuote(index.text, to, quotedStart[0], quotedStart[1])
+            : undefined;
+        if (quotedEnd && quotedEnd[1] <= lastEnd) end = quotedEnd;
+      } else {
+        const foundStart = findQuote(index.text, from, 0);
+        const foundEnd =
+          foundStart && findQuote(index.text, to, foundStart[0], foundStart[1]);
+        if (!foundStart || !foundEnd) return;
+        start = foundStart;
+        end = foundEnd;
+        decorations.push({
+          start: start[0],
+          end: end[1],
+          classes: ["covered", siteClass(suggestion.id)],
+          label: suggestion.id,
+        });
       }
-      const start = findQuote(index.text, from, 0);
-      const end = start && findQuote(index.text, to, start[0], start[1]);
-      if (!start || !end) return;
-      decorations.push({
-        start: start[0],
-        end: end[1],
-        classes: ["covered", siteClass(suggestion.id)],
-        label: suggestion.id,
-      });
       const cardIndex = textIndex(cards[i].replacement);
       const cardDecorations: Decoration[] = [];
       // Keep offsets stable, but do not compare fence metadata with replacement prose.
