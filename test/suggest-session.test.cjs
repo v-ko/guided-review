@@ -169,11 +169,14 @@ test("structural rows survive reload and render safely; legacy source edits stay
   const html = view.suggestions[0].html;
   assert.equal((html.match(/<tr>/g) ?? []).length, 2);
   assert.equal((html.match(/<td>/g) ?? []).length, 6);
-  assert.doesNotMatch(html, /<thead>|<th>|<script>|<a |<img /);
+  assert.doesNotMatch(html, /<thead>|<th>|<script>|<img /);
   assert.match(html, /<strong>Queue<\/strong>/);
   assert.match(html, /<code>a\|b<\/code>/);
   assert.match(html, /&lt;script&gt;/);
-  assert.match(html, /<span class="document-link">Link<\/span>/);
+  assert.match(
+    html,
+    /<a class="document-link" href="https:\/\/example\.com" data-href="https:\/\/example\.com" title="https:\/\/example\.com">Link<\/a>/,
+  );
 
   // Accept inserts only the exact proposed bytes and produces a single valid document table.
   assert.equal(await restored.accept("s1", view.fingerprint), undefined);
@@ -491,4 +494,48 @@ test("accepts and declines ride on the reader's request, which wakes a pending w
   await again.start();
   again.close();
   assert.equal(again.documentPath, await fs.realpath(notes));
+});
+
+test("safe links render as anchors, unsafe schemes stay inert, and openLink decodes", async () => {
+  const source =
+    '[Docs](https://example.com/docs "Guide") ' +
+    "[Local](./spec.md:42) " +
+    "[Bare](spec.md:42:5) " +
+    "[Section](#overview) " +
+    "[Cmd](command:workbench.action.quit) " +
+    "[Bad](javascript:alert(1)) " +
+    "[Proto](//evil.example/x)";
+  const context = {
+    documentPath: "/workspace/planning/repair.md",
+    allowed: async () => false,
+  };
+  const { html } = await renderMarkdown(source, context, true);
+  assert.match(
+    html,
+    /<a class="document-link" href="https:\/\/example\.com\/docs" data-href="https:\/\/example\.com\/docs" title="Guide">Docs<\/a>/,
+  );
+  assert.match(
+    html,
+    /<a class="document-link" href="\.\/spec\.md:42" data-href="\.\/spec\.md:42" title="\.\/spec\.md:42">Local<\/a>/,
+  );
+  assert.match(
+    html,
+    /<a class="document-link" href="spec\.md:42:5" data-href="spec\.md:42:5" title="spec\.md:42:5">Bare<\/a>/,
+  );
+  assert.match(
+    html,
+    /<a class="document-link" href="#overview" data-href="#overview" title="#overview">Section<\/a>/,
+  );
+  assert.match(html, /<span class="document-link">Cmd<\/span>/);
+  assert.match(html, /<span class="document-link">Proto<\/span>/);
+  assert.doesNotMatch(html, /<a[^>]+javascript:|<a[^>]+command:/);
+
+  assert.deepEqual(
+    decodePageMessage({ type: "openLink", href: " ./spec.md:42 ", call: 7 }),
+    { type: "openLink", href: "./spec.md:42", call: 7 },
+  );
+  assert.deepEqual(
+    decodePageMessage({ type: "openLink", href: "   ", call: 8 }),
+    { type: "malformed", call: 8 },
+  );
 });

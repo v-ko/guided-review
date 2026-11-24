@@ -418,6 +418,13 @@ mark.added {
 }
 .document-link {
   color: var(--vscode-textLink-foreground);
+  text-decoration: none;
+}
+a.document-link {
+  cursor: pointer;
+}
+a.document-link:hover {
+  text-decoration: underline;
 }
 .image-placeholder,
 .diagram-error {
@@ -532,12 +539,15 @@ mark.added {
   border-bottom: 1px solid var(--vscode-panel-border);
 }
 .review-block header strong {
+  flex: 1 1 120px;
   min-width: 0;
-  max-width: 30%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font: 12px var(--vscode-editor-font-family);
+}
+.review-block header .actions {
+  flex-shrink: 0;
 }
 .hunk-title {
   display: flex;

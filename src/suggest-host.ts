@@ -408,6 +408,63 @@ export function registerSuggestHost(
     };
   }
 
+  async function openLink(entry: Entry, rawHref: string): Promise<void> {
+    const href = rawHref.trim();
+    if (!href || href.startsWith("//"))
+      throw new Error("Unsupported link target.");
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(href)?.[1].toLowerCase();
+    if (scheme === "http" || scheme === "https" || scheme === "mailto") {
+      await vscode.env.openExternal(vscode.Uri.parse(href));
+      return;
+    }
+    const lineMatch = /^(.+?):(\d+)(?::\d+)?(?:#.*)?$/.exec(href);
+    const bareFileLine =
+      scheme !== undefined &&
+      lineMatch !== null &&
+      !["javascript", "vbscript", "data", "blob", "command", "vscode"].includes(
+        scheme,
+      ) &&
+      !lineMatch[1].includes(":");
+    if (scheme && scheme !== "file" && !bareFileLine)
+      throw new Error(`Unsupported link scheme: ${scheme}:`);
+    let uri = bareFileLine
+      ? undefined
+      : await localResource(href, entry.session.documentPath);
+    let line: number | undefined;
+    if (!uri && lineMatch) {
+      uri = await localResource(lineMatch[1], entry.session.documentPath);
+      if (uri) line = Number.parseInt(lineMatch[2], 10);
+    }
+    if (!uri)
+      throw new Error(
+        "Link target not found or outside the trusted workspace.",
+      );
+    const stat = await fs.stat(uri.fsPath).catch(() => undefined);
+    if (!stat?.isFile()) throw new Error("Link target is not a file.");
+    if (line === undefined && uri.fragment) {
+      const frag = /^L(\d+)(?:-L?\d+)?$/i.exec(uri.fragment);
+      if (frag) line = Number.parseInt(frag[1], 10);
+    }
+    const fileUri = vscode.Uri.file(uri.fsPath);
+    const viewColumn = entry.panel?.viewColumn ?? vscode.ViewColumn.Active;
+    if (line !== undefined && line >= 1) {
+      const doc = await vscode.workspace.openTextDocument(fileUri);
+      const range = selection(doc, [line, line], line);
+      const editor = await vscode.window.showTextDocument(doc, {
+        viewColumn,
+        preview: true,
+        selection: range,
+      });
+      editor.selection = range;
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+      return;
+    }
+    await vscode.commands.executeCommand("vscode.open", fileUri, {
+      viewColumn,
+      preview: true,
+    });
+  }
+
   async function localResource(
     source: string,
     documentPath: string,
@@ -748,6 +805,9 @@ export function registerSuggestHost(
         case "source":
         case "diff":
           await navigate(entry, message);
+          break;
+        case "openLink":
+          await openLink(entry, message.href);
           break;
         case "approve":
           await approve(entry, message.block, message.fingerprint);

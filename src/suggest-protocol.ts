@@ -89,6 +89,12 @@ export interface NavigateMessage {
   target: string;
 }
 
+/** Opens a Markdown link (external URL or workspace-local file). */
+export interface OpenLinkMessage {
+  type: "openLink";
+  href: string;
+}
+
 export type PageAction =
   | AcceptMessage
   | OpenMessage
@@ -96,7 +102,8 @@ export type PageAction =
   | CancelMessage
   | ApproveMessage
   | UnapproveMessage
-  | NavigateMessage;
+  | NavigateMessage
+  | OpenLinkMessage;
 
 /** Page to host: an action with a call number, or the page asking for its first render. */
 export type PageMessage = { type: "ready" } | (PageAction & { call: number });
@@ -206,6 +213,12 @@ function decodeAction(value: Record<string, unknown>): PageAction | undefined {
         typeof value.target === "string" &&
         /^[0-9a-f]{64}$/.test(value.target)
         ? { type: value.type, block: value.block, target: value.target }
+        : undefined;
+    case "openLink":
+      return typeof value.href === "string" &&
+        value.href.trim().length > 0 &&
+        value.href.length <= 4096
+        ? { type: "openLink", href: value.href.trim() }
         : undefined;
     default:
       return undefined;

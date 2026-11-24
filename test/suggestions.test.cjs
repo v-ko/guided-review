@@ -474,7 +474,7 @@ test("edit diffs mark what changed, merging adjacent changes", async () => {
   assert.deepEqual(parts("one two", "one two"), { removed: [], added: [] });
 });
 
-test("markdown renders without raw HTML, links or remote images, keeping mermaid source", async () => {
+test("markdown renders without raw HTML or remote images, keeping safe links and mermaid source", async () => {
   const { html } = await renderMarkdown(
     `# Title
 
@@ -488,8 +488,11 @@ graph TD; A-->B
     false,
   );
   assert.match(html, /<h1>Title<\/h1>/);
-  assert.doesNotMatch(html, /<script>|<a |<img /);
+  assert.doesNotMatch(html, /<script>|<img /);
   assert.match(html, /&lt;script&gt;/);
-  assert.match(html, /<span class="document-link">link<\/span>/);
+  assert.match(
+    html,
+    /<a class="document-link" href="https:\/\/example\.com" data-href="https:\/\/example\.com" title="https:\/\/example\.com">link<\/a>/,
+  );
   assert.match(html, /<pre class="mermaid-source">graph TD; A--&gt;B\n<\/pre>/);
 });

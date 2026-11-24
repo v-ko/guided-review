@@ -428,7 +428,8 @@ async function blockHtml(
   const ref = block.ref;
   if (!ref)
     return `<section class="review-block">${notice("stale", `Invalid code block: ${block.invalid}`)}</section>`;
-  const title = `<strong title="${escape(block.root ?? ref.repo)}">${escape(ref.file)}</strong>`;
+  const fullPath = block.root ? path.join(block.root, ref.file) : ref.file;
+  const title = `<strong title="${escape(fullPath)}">${escape(ref.file)}</strong>`;
   const targets = approvable ? navigationTargets(block) : [];
   const locations = await Promise.all(
     targets.map(async (target) => {
@@ -612,8 +613,41 @@ export async function renderMarkdown(
     token.attrSet("src", uri);
     return image(list, index, options, env, self);
   };
-  // Documents cannot navigate the page.
-  renderer.rules.link_open = () => '<span class="document-link">';
-  renderer.rules.link_close = () => "</span>";
+  // Only allow safe link targets; clicks are intercepted by the webview and delegated to the host.
+  const safeHref = (raw: string): string | undefined => {
+    const href = raw.trim();
+    if (!href || href.startsWith("//")) return undefined;
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(href)?.[1].toLowerCase();
+    if (
+      scheme &&
+      !["http", "https", "mailto", "file"].includes(scheme) &&
+      !(
+        ![
+          "javascript",
+          "vbscript",
+          "data",
+          "blob",
+          "command",
+          "vscode",
+        ].includes(scheme) && /^[^:/\\?#]+:\d+(?::\d+)?(?:#.*)?$/.test(href)
+      )
+    )
+      return undefined;
+    return href;
+  };
+  const linkTags: ("a" | "span")[] = [];
+  renderer.rules.link_open = (list, index) => {
+    const token = list[index];
+    const href = safeHref(String(token.attrGet("href") ?? ""));
+    if (!href) {
+      linkTags.push("span");
+      return '<span class="document-link">';
+    }
+    linkTags.push("a");
+    const title = String(token.attrGet("title") ?? "").trim() || href;
+    return `<a class="document-link" href="${escape(href)}" data-href="${escape(href)}" title="${escape(title)}">`;
+  };
+  renderer.rules.link_close = () =>
+    linkTags.pop() === "a" ? "</a>" : "</span>";
   return { html: renderer.render(tokens, md.options, {}), blocks };
 }

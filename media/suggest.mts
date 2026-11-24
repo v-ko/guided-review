@@ -297,8 +297,8 @@ function card(
   element.dataset.id = suggestion.id;
   element.title = "Click to select it for the next request";
   element.addEventListener("click", (event) => {
-    // Buttons act on their own; a click that ends a text selection is not a pick.
-    if ((event.target as Element).closest("button") || sentId) return;
+    // Buttons and links act on their own; a click that ends a text selection is not a pick.
+    if ((event.target as Element).closest("button, a") || sentId) return;
     if (document.getSelection()?.toString().trim()) return;
     chosen = chosen === suggestion.id ? undefined : suggestion.id;
     for (const other of suggestionsView.querySelectorAll<HTMLElement>(".card"))
@@ -869,6 +869,40 @@ for (const node of [document.body, document.documentElement])
     attributes: true,
     attributeFilter: ["class", "style", "data-vscode-theme-id"],
   });
+
+document.addEventListener("click", async (event) => {
+  const link = (event.target as Element).closest<HTMLAnchorElement>(
+    "a.document-link[data-href]",
+  );
+  if (!link) return;
+  event.preventDefault();
+  const href = link.dataset.href ?? "";
+  if (!href) return;
+  if (href.startsWith("#")) {
+    const slug = (text: string) =>
+      text
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]/gu, "")
+        .replace(/\s+/g, "-");
+    let target = href.slice(1);
+    try {
+      target = decodeURIComponent(target);
+    } catch {
+      // Keep raw fragment when percent-encoding is malformed.
+    }
+    target = target.toLowerCase();
+    const heading = [
+      ...documentView.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+    ].find((h) => slug(h.textContent ?? "") === target);
+    heading?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  const error = await host
+    .send({ type: "openLink", href })
+    .catch((reason: unknown) => String(reason));
+  if (error) statusView.textContent = error;
+});
 
 documentView.addEventListener("click", async (event) => {
   const button = (event.target as Element).closest("button[data-action]");
