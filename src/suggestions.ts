@@ -98,6 +98,8 @@ export function parseTableRows(markdown: string): ReturnType<typeof md.parse> {
 // What may precede a plain-text quote on its line: indentation, >, list items, task boxes, headings.
 const blockMarkers =
   /^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+)*$/;
+const leadingBlockMarker =
+  /^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+)/;
 const operations: readonly string[] = [
   "replace",
   "insert-block",
@@ -249,6 +251,40 @@ function unique(document: string, quote: string, name: string): Span | string {
     : `${name} not found: "${quote}"`;
 }
 
+/** Rejects anchor quotes whose text does not appear in rendered plain text (e.g. Markdown syntax). */
+function anchorMarkdownProblem(
+  quote: string,
+  name: string,
+  found: Span,
+  parsed: ReturnType<typeof structure>,
+): string | undefined {
+  if (parsed.fences.some((fence) => overlaps(fence, found))) return undefined;
+  const parts: string[] = [];
+  let active = false;
+  for (const token of parsed.tokens) {
+    if (token.level === 0)
+      active = Boolean(token.map && overlaps(parsed.range(token.map), found));
+    if (!active || token.type !== "inline" || !token.children) continue;
+    let piece = "";
+    for (const child of token.children) {
+      if (
+        child.type === "text" ||
+        child.type === "code_inline" ||
+        child.type === "image"
+      )
+        piece += child.content;
+      else if (child.type === "softbreak" || child.type === "hardbreak")
+        piece += " ";
+    }
+    if (piece) parts.push(piece);
+  }
+  const rendered = parts.join(" ").replace(/\s+/g, " ").trim();
+  const normalizedQuote = quote.trim().replace(/\s+/g, " ");
+  if (!rendered.includes(normalizedQuote))
+    return `${name} must be plain text without Markdown syntax (leave out **, backticks, links, and block markers like # or -).`;
+  return undefined;
+}
+
 function structure(document: string) {
   const lines = document.split(/\r\n|\r|\n/);
   const offsets = [0];
@@ -313,13 +349,20 @@ function plan(
   };
 }
 
-function separated(document: string, span: Span, replacement: string): string {
+function separated(
+  document: string,
+  span: Span,
+  replacement: string,
+  minLeadingBreaks = 2,
+): string {
   const eol = document.match(/\r\n|\r|\n/)?.[0] ?? "\n";
   const before = document.slice(0, span.start);
   const after = document.slice(span.end);
   const breaks = (gap: string) => (gap.match(/\r\n|\r|\n/g) ?? []).length;
   const leading = before
-    ? eol.repeat(Math.max(0, 2 - breaks(/[ \t\r\n]*$/.exec(before)![0])))
+    ? eol.repeat(
+        Math.max(0, minLeadingBreaks - breaks(/[ \t\r\n]*$/.exec(before)![0])),
+      )
     : "";
   const trailing = after.trim()
     ? eol.repeat(Math.max(0, 2 - breaks(/^[ \t\r\n]*/.exec(after)![0])))
@@ -333,6 +376,7 @@ function blockPlan(
   replacement: string,
   target = span,
   structural = false,
+  minLeadingBreaks = 2,
 ): Resolution {
   const adjusted = { ...span };
   while (adjusted.start > 0 && /[ \t]/.test(document[adjusted.start - 1]))
@@ -342,10 +386,69 @@ function blockPlan(
   return plan(
     document,
     adjusted,
-    separated(document, adjusted, replacement),
+    separated(document, adjusted, replacement, minLeadingBreaks),
     target,
     structural,
   );
+}
+
+/** End offset of a block token with trailing blank lines and trailing spaces trimmed. */
+function trimmedBlockEnd(
+  parsed: ReturnType<typeof structure>,
+  map: [number, number],
+): number {
+  let endLine = map[1] - 1;
+  while (endLine > map[0] && !parsed.lines[endLine].trim()) endLine--;
+  return (
+    (parsed.offsets[endLine] ?? 0) +
+    (parsed.lines[endLine]?.trimEnd().length ?? 0)
+  );
+}
+
+/** True when inserting a list right after a tight list of the same kind and marker. */
+function continuesTightList(
+  document: string,
+  at: number,
+  replacement: string | undefined,
+  parsed: ReturnType<typeof structure>,
+): boolean {
+  if (!replacement) return false;
+  const incoming = structure(replacement).tokens[0];
+  if (
+    !incoming ||
+    !["bullet_list_open", "ordered_list_open"].includes(incoming.type)
+  )
+    return false;
+  let lastIndex = -1;
+  let lastEnd = -1;
+  for (let i = 0; i < parsed.tokens.length; i++) {
+    const token = parsed.tokens[i];
+    if (token.level !== 0 || !token.map) continue;
+    const end = trimmedBlockEnd(parsed, token.map);
+    if (end <= at) {
+      lastIndex = i;
+      lastEnd = end;
+    }
+  }
+  if (lastIndex < 0) return false;
+  const previous = parsed.tokens[lastIndex];
+  if (
+    previous.type !== incoming.type ||
+    previous.markup !== incoming.markup ||
+    document.slice(lastEnd, at).trim()
+  )
+    return false;
+  // In markdown-it, a tight list marks its item paragraphs as hidden.
+  const closeType =
+    previous.type === "bullet_list_open"
+      ? "bullet_list_close"
+      : "ordered_list_close";
+  for (let i = lastIndex + 1; i < parsed.tokens.length; i++) {
+    const token = parsed.tokens[i];
+    if (token.level === 0 && token.type === closeType) break;
+    if (token.type === "paragraph_open" && !token.hidden) return false;
+  }
+  return true;
 }
 
 function insertInContainer(
@@ -513,6 +616,13 @@ export function resolve(
   if (suggestion.after !== undefined) {
     const found = unique(document, suggestion.after, "after");
     if (typeof found === "string") return { problems: [found] };
+    const anchorProblem = anchorMarkdownProblem(
+      suggestion.after,
+      "after",
+      found,
+      parsed,
+    );
+    if (anchorProblem) return { problems: [anchorProblem] };
     if (operation === "replace")
       return { problems: ["replace needs from/to, not after."] };
     if (operation !== "insert-block")
@@ -525,30 +635,61 @@ export function resolve(
         token.type !== "paragraph_open" &&
         overlaps(parsed.range(token.map), found),
     );
-    if (container?.map) at = parsed.range(container.map).end;
+    if (container?.map)
+      at = ["bullet_list_open", "ordered_list_open"].includes(container.type)
+        ? trimmedBlockEnd(parsed, container.map)
+        : parsed.range(container.map).end;
     const fence = parsed.fences.find((f) => overlaps(f, found));
     if (fence) at = fence.end;
     const span = { start: at, end: at };
+    const minLeadingBreaks = continuesTightList(
+      document,
+      at,
+      suggestion.replacement,
+      parsed,
+    )
+      ? 1
+      : 2;
     return blockPlan(
       document,
       span,
       suggestion.replacement,
       fence ?? (container?.map ? parsed.range(container.map) : found),
       !!fence || !!container,
+      minLeadingBreaks,
     );
   }
-  if (suggestion.from === undefined || suggestion.to === undefined)
-    return operation === "insert-block"
-      ? blockPlan(
-          document,
-          { start: document.trimEnd().length, end: document.trimEnd().length },
-          suggestion.replacement,
-        )
-      : { problems: [`${operation} needs an anchor.`] };
+  if (suggestion.from === undefined || suggestion.to === undefined) {
+    if (operation !== "insert-block")
+      return { problems: [`${operation} needs an anchor.`] };
+    const at = document.trimEnd().length;
+    const minLeadingBreaks = continuesTightList(
+      document,
+      at,
+      suggestion.replacement,
+      parsed,
+    )
+      ? 1
+      : 2;
+    return blockPlan(
+      document,
+      { start: at, end: at },
+      suggestion.replacement,
+      { start: at, end: at },
+      false,
+      minLeadingBreaks,
+    );
+  }
   if (operation !== "replace")
     return { problems: ["Insertion operations use after, not from/to."] };
   const from = unique(document, suggestion.from, "from");
   if (typeof from === "string") return { problems: [from] };
+  const fromProblem = anchorMarkdownProblem(
+    suggestion.from,
+    "from",
+    from,
+    parsed,
+  );
   // The span must contain the whole from quote, even when to is shorter.
   const endings = occurrences(document, suggestion.to, from.start).filter(
     (found) => found.end >= from.end,
@@ -556,11 +697,25 @@ export function resolve(
   if (suggestion.operation && endings.length > 1)
     return {
       problems: [
+        ...(fromProblem ? [fromProblem] : []),
         `to occurs ${endings.length} times after from, use a longer quote.`,
       ],
     };
   const to = endings[0];
-  if (!to) return { problems: [`to not found after from: "${suggestion.to}"`] };
+  if (!to)
+    return {
+      problems: [
+        ...(fromProblem ? [fromProblem] : []),
+        `to not found after from: "${suggestion.to}"`,
+      ],
+    };
+  const toProblem = anchorMarkdownProblem(suggestion.to, "to", to, parsed);
+  if (fromProblem || toProblem)
+    return {
+      problems: [fromProblem, toProblem].filter(
+        (p): p is string => p !== undefined,
+      ),
+    };
   let { start, end } = balance(document, { start: from.start, end: to.end });
   const blocks = parsed.tokens
     .filter((token) => token.level === 0 && token.map)
@@ -570,7 +725,10 @@ export function resolve(
   for (const block of blocks)
     if (
       block.token.type === "table_open" ||
-      (blocks.length > 1 && block.token.type !== "paragraph_open")
+      (blocks.length > 1 &&
+        !["paragraph_open", "bullet_list_open", "ordered_list_open"].includes(
+          block.token.type,
+        ))
     ) {
       start = Math.min(start, block.span.start);
       end = Math.max(end, block.span.end);
@@ -583,17 +741,35 @@ export function resolve(
       blockLevel = true;
     }
   // Whole lines and block replacements take the line's markers, which quotes cannot include.
+  // Single-line edits without a replacement marker keep the existing block marker intact.
   const lineStart = document.lastIndexOf("\n", start - 1) + 1;
   const lineEnd = document.indexOf("\n", end);
   const wholeLines = !document
     .slice(end, lineEnd === -1 ? undefined : lineEnd)
     .trim();
+  const prefix = document.slice(lineStart, start);
+  const keepEditMarker =
+    suggestion.kind === "edit" &&
+    !suggestion.replacement.includes("\n") &&
+    prefix.trim().length > 0 &&
+    !leadingBlockMarker.test(suggestion.replacement);
   if (
     start > lineStart &&
-    blockMarkers.test(document.slice(lineStart, start)) &&
-    (wholeLines || suggestion.replacement.includes("\n"))
+    blockMarkers.test(prefix) &&
+    (wholeLines || suggestion.replacement.includes("\n")) &&
+    !keepEditMarker
   )
     start = lineStart;
+  if (
+    blocks.length > 1 &&
+    blocks.some(
+      (block) =>
+        ["bullet_list_open", "ordered_list_open"].includes(block.token.type) &&
+        start <= block.span.start &&
+        end >= block.span.end,
+    )
+  )
+    blockLevel = true;
   const span = { start, end };
   const replacementType = structure(suggestion.replacement).tokens[0]?.type;
   const listReplacement = ["bullet_list_open", "ordered_list_open"].includes(

@@ -496,3 +496,123 @@ graph TD; A-->B
   );
   assert.match(html, /<pre class="mermaid-source">graph TD; A--&gt;B\n<\/pre>/);
 });
+
+test("anchors reject Markdown syntax outside fences, edits keep block markers, and list spans/appends stay tight", () => {
+  // 1. Anchors containing Markdown syntax are rejected outside fences.
+  const mdDoc =
+    '- **Problem**: the full message.\n**Diagnostic**: "Run diagnostic" and the full problem list.\n\n' +
+    "- Pamet: `HistoryAddon` with the engine and the `update` route.\n\n" +
+    "Prose with snake_case and well-formed words.\n";
+  assert.match(
+    resolve(mdDoc, {
+      operation: "replace",
+      kind: "layout",
+      from: '**Diagnostic**: "Run diagnostic"',
+      to: "and the full problem list.",
+      replacement: "Updated.",
+    }).problems.join(),
+    /plain text without Markdown syntax/,
+  );
+  assert.match(
+    resolve(mdDoc, {
+      operation: "replace",
+      kind: "edit",
+      from: "- Pamet: `HistoryAddon` with the engine and the `update` route.",
+      to: "- Pamet: `HistoryAddon` with the engine and the `update` route.",
+      replacement: "Updated.",
+    }).problems.join(),
+    /plain text without Markdown syntax/,
+  );
+  // Plain-text quotes with literal underscores/globs still resolve cleanly; nested block markers do not.
+  const edgeDoc =
+    "Call `foo__bar` and match `src/**/*.ts` files.\n\n> - Nested item\n";
+  assert.deepEqual(
+    resolve(edgeDoc, {
+      operation: "replace",
+      kind: "edit",
+      from: "Call foo__bar and match src/**/*.ts files.",
+      to: "src/**/*.ts files.",
+      replacement: "Updated.",
+    }).problems,
+    [],
+  );
+  assert.match(
+    resolve(edgeDoc, {
+      operation: "replace",
+      kind: "edit",
+      from: "- Nested item",
+      to: "- Nested item",
+      replacement: "Updated.",
+    }).problems.join(),
+    /plain text without Markdown syntax/,
+  );
+
+  // 2. Single-line edits preserve block markers unless the replacement supplies one.
+  const headingDoc = "## Integrity patching\n\nBody.\n";
+  assert.equal(
+    accept(headingDoc, {
+      operation: "replace",
+      kind: "edit",
+      from: "Integrity patching",
+      to: "Integrity patching",
+      replacement: "Integrity patching with informing the user",
+    }),
+    "## Integrity patching with informing the user\n\nBody.\n",
+  );
+  assert.equal(
+    accept(headingDoc, {
+      operation: "replace",
+      kind: "edit",
+      from: "Integrity patching",
+      to: "Integrity patching",
+      replacement: "### Integrity patching with informing the user",
+    }),
+    "### Integrity patching with informing the user\n\nBody.\n",
+  );
+
+  // 3. Cross-block replace from a list item into a paragraph does not delete earlier list items.
+  const listAndPara =
+    "- Item one.\n- Item two.\n- Tests: the models give the same data and hashes.\n\nEach step gets a functional test.\n";
+  assert.equal(
+    accept(listAndPara, {
+      operation: "replace",
+      kind: "layout",
+      from: "give the same data and hashes.",
+      to: "Each step gets a functional test.",
+      replacement:
+        "give the same data and hashes. Each step gets a functional test.",
+    }),
+    "- Item one.\n- Item two.\n- Tests: the models give the same data and hashes. Each step gets a functional test.\n",
+  );
+
+  // 4. Consecutive appended list blocks of the same marker join into one tight list.
+  let appended = "It can be corrupted though in some cases, e.g.:\n";
+  appended = accept(appended, {
+    operation: "insert-block",
+    replacement: "- A lost append\n- A duplicate append",
+  });
+  appended = accept(appended, {
+    operation: "insert-block",
+    replacement: "- A parity bug\n- A migration bug",
+  });
+  assert.equal(
+    appended,
+    "It can be corrupted though in some cases, e.g.:\n\n- A lost append\n- A duplicate append\n- A parity bug\n- A migration bug\n",
+  );
+  // Trailing blank lines, trailing spaces, or a fenced code block inside a tight list still join tightly.
+  assert.equal(
+    accept("- Item 1\n- Item 2\n\n", {
+      operation: "insert-block",
+      replacement: "- Item 3\n- Item 4",
+    }),
+    "- Item 1\n- Item 2\n- Item 3\n- Item 4\n\n",
+  );
+  assert.equal(
+    accept("- Item 1\n  ```js\n  a\n\n  b\n  ```\n- Item 2\n\n\nNext.\n", {
+      operation: "insert-block",
+      after: "Item 2",
+      replacement: "- Item 3",
+    }),
+    "- Item 1\n  ```js\n  a\n\n  b\n  ```\n- Item 2\n- Item 3\n\n\nNext.\n",
+  );
+});

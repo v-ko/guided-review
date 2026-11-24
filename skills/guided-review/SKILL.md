@@ -22,11 +22,11 @@ Add suggestions with `guidedReview_addSuggestions`; `guidedReview_listSuggestion
 
 Suggestions have a kind. layout (the default) only restructures: keep the wording, since the view shows it by colouring the text it keeps. edit changes wording, shown to the reader as a word diff; offer edits only when the reader's request asks for wording changes, and give them a from/to span.
 
-A suggestion replaces the span from..to, inserts after a quote, or appends to the end without an anchor. Quotes are plain text without Markdown syntax; from and after must be unique. A span covering whole lines also replaces their markers (-, 1., #, >), and a span covers the inline markup around or inside it (**, `, links), so repeat what you keep in the replacement.
+A suggestion replaces the span from..to, inserts after a quote, or appends to the end without an anchor. Quotes must be plain text without Markdown syntax (`**`, backticks, links, or block markers like `#` or `-`); from and after must be unique. A `layout` span covering whole lines also replaces their markers (`-`, `1.`, `#`, `>`), so repeat what you keep; a single-line `edit` keeps the existing block marker unless the replacement supplies one. A span covers the inline markup around or inside it (`**`, `` ` ``, links), so repeat inline markup you keep in the replacement.
 
 Choose an explicit `operation`: `replace`, `insert-block`, `insert-list-items` or `insert-table-rows`. Anchors are readable plain-text quotes, not literal source edits. Missing or ambiguous anchors and unsupported structures return problems. For compatibility, omitting the operation still means replace with from/to, otherwise insert-block.
 
-`replace` keeps fenced examples/diagrams, tables and review-reference/recorded-approval pairs whole: supply the complete replacement unit. Ordinary paragraph endpoints stay exact. `insert-block` adds spacing and inserts after the quoted container, never inside a fence.
+`replace` keeps fenced examples/diagrams, tables and review-reference/recorded-approval pairs whole: supply the complete replacement unit. Ordinary paragraph and list endpoints stay exact. `insert-block` adds spacing and inserts after the quoted container, never inside a fence; appending a list right after a tight list of the same marker joins them into one tight list.
 
 `insert-list-items` adds single-line sibling items after the complete target item, including its children. Supply marked items; the planner uses the target indentation and marker style. New ordered items count up from the target number; existing numbers do not change. Nested replacement payloads and list items inside block quotes are unsupported.
 
