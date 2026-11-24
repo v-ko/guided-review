@@ -904,7 +904,50 @@ document.addEventListener("click", async (event) => {
   if (error) statusView.textContent = error;
 });
 
+async function openDiffLine(
+  blockId: string,
+  side: "old" | "new",
+  line: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(line) || line < 1) return;
+  const error = await host
+    .send({ type: "sourceLine", block: blockId, side, line })
+    .catch((reason: unknown) => String(reason));
+  if (error) statusView.textContent = error;
+}
+
+documentView.addEventListener("dblclick", async (event) => {
+  if ((event.target as Element).closest("button, a, .line-number")) return;
+  const row = (event.target as Element).closest<HTMLElement>(".diff-line");
+  if (!row) return;
+  const blockId = row.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+  if (!blockId) return;
+  const [oldCell, newCell] = row.querySelectorAll<HTMLElement>(
+    ".diff-gutter .line-number",
+  );
+  const newLine = Number.parseInt(newCell?.textContent ?? "", 10);
+  if (Number.isSafeInteger(newLine) && newLine >= 1) {
+    await openDiffLine(blockId, "new", newLine);
+    return;
+  }
+  const oldLine = Number.parseInt(oldCell?.textContent ?? "", 10);
+  if (Number.isSafeInteger(oldLine) && oldLine >= 1)
+    await openDiffLine(blockId, "old", oldLine);
+});
+
 documentView.addEventListener("click", async (event) => {
+  const gutter = (event.target as Element).closest<HTMLElement>(
+    ".diff-gutter .line-number",
+  );
+  if (gutter) {
+    const blockId =
+      gutter.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+    const line = Number.parseInt(gutter.textContent ?? "", 10);
+    if (!blockId || !Number.isSafeInteger(line) || line < 1) return;
+    const side: "old" | "new" = gutter.previousElementSibling ? "new" : "old";
+    await openDiffLine(blockId, side, line);
+    return;
+  }
   const button = (event.target as Element).closest("button[data-action]");
   if (!(button instanceof HTMLButtonElement) || button.disabled) return;
   const block = button.closest<HTMLElement>("[data-block-id]")?.dataset;

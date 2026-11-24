@@ -9,6 +9,7 @@ import {
   blockLines,
   liveDiff,
   repositoryOf,
+  splitRunProblems,
   staged,
   type Core,
   type DiffLine,
@@ -102,7 +103,21 @@ export function navigationTargets(block: Block): NavigationTarget[] {
     for (let first = start; first <= end; first++) {
       if (diff.lines[first].kind === " ") continue;
       let last = first;
-      while (last < end && diff.lines[last + 1].kind !== " ") last++;
+      // Merge nearby edits separated by at most 2 unchanged context lines into one target.
+      while (last < end) {
+        if (diff.lines[last + 1].kind !== " ") {
+          last++;
+          continue;
+        }
+        let nextChange = last + 1;
+        while (nextChange <= end && diff.lines[nextChange].kind === " ")
+          nextChange++;
+        if (nextChange <= end && nextChange - last - 1 <= 2) {
+          last = nextChange;
+          continue;
+        }
+        break;
+      }
       const changes = diff.lines.slice(first, last + 1);
       const old = changes.flatMap((line) =>
         line.kind === "-" ? [line.old!] : [],
@@ -266,6 +281,10 @@ export async function resolveBlocks(
     block.cores = cores;
     block.groups = blockLines(diff, runs, cores);
     block.fingerprint = blockFingerprint(diff, block.groups);
+    if (!block.approved && splitRunProblems(diff, cores).length)
+      block.notes.push(
+        "This block splits a contiguous change run. Approving it alone may stage a partial edit.",
+      );
   }
 }
 
@@ -431,15 +450,8 @@ async function blockHtml(
   const fullPath = block.root ? path.join(block.root, ref.file) : ref.file;
   const title = `<strong title="${escape(fullPath)}">${escape(ref.file)}</strong>`;
   const targets = approvable ? navigationTargets(block) : [];
-  const locations = await Promise.all(
-    targets.map(async (target) => {
-      const range = target.next ?? target.old!;
-      const label = await context.location?.(block.diff!, target);
-      const lines =
-        range[0] === range[1] ? `${range[0]}` : `${range[0]}-${range[1]}`;
-      const location = `${label ? `${label} · ` : ""}${target.next ? "lines" : "HEAD lines"} ${lines}`;
-      return `<div class="diff-location"><span title="${escape(location)}">${escape(location)}</span><div class="actions"><button data-action="source" data-target="${target.id}" class="secondary">Open source</button><button data-action="diff" data-target="${target.id}" class="secondary">Open diff</button></div></div>`;
-    }),
+  const targetLabels = await Promise.all(
+    targets.map((target) => context.location?.(block.diff!, target)),
   );
   const titles =
     block.approved && !targets.length
@@ -454,8 +466,9 @@ async function blockHtml(
             return `${start},${lines.length}`;
           };
           const heading = `@@ -${range("old")} +${range("new")} @@`;
-          const navigation = targets
-            .flatMap((target, index) =>
+          const matching = targets
+            .map((target, index) => ({ target, label: targetLabels[index] }))
+            .filter(({ target }) =>
               group.some(
                 (line) =>
                   (line.kind === "+" &&
@@ -466,11 +479,39 @@ async function blockHtml(
                     target.old &&
                     line.old! >= target.old[0] &&
                     line.old! <= target.old[1]),
-              )
-                ? [locations[index]]
-                : [],
-            )
-            .join("");
+              ),
+            );
+          let navigation = "";
+          if (matching.length) {
+            const primary = matching[0];
+            const labels = [
+              ...new Set(
+                matching
+                  .map((m) => m.label)
+                  .filter((l): l is string => Boolean(l)),
+              ),
+            ];
+            const label =
+              labels.length === 1
+                ? labels[0]
+                : labels.length > 1
+                  ? `${labels[0]} … ${labels.at(-1)}`
+                  : undefined;
+            const nextNumbers = matching.flatMap((m) =>
+              m.target.next ? m.target.next : [],
+            );
+            const oldNumbers = matching.flatMap((m) =>
+              m.target.old ? m.target.old : [],
+            );
+            const isWorking = nextNumbers.length > 0;
+            const nums = isWorking ? nextNumbers : oldNumbers;
+            const minLine = Math.min(...nums);
+            const maxLine = Math.max(...nums);
+            const lines =
+              minLine === maxLine ? `${minLine}` : `${minLine}-${maxLine}`;
+            const location = `${label ? `${label} · ` : ""}${isWorking ? "lines" : "HEAD lines"} ${lines}`;
+            navigation = `<div class="diff-location"><span title="${escape(location)}">${escape(location)}</span><div class="actions"><button data-action="source" data-target="${primary.target.id}" class="secondary">Open source</button><button data-action="diff" data-target="${primary.target.id}" class="secondary">Open diff</button></div></div>`;
+          }
           return `<div class="hunk-title"><span>${escape(heading)}</span>${navigation}</div>`;
         });
   const open = `<section class="review-block" data-block-id="${escape(ref.id)}"${block.fingerprint ? ` data-fingerprint="${block.fingerprint}"` : ""}>`;

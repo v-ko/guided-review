@@ -89,6 +89,14 @@ export interface NavigateMessage {
   target: string;
 }
 
+/** Opens the working file (side="new") or HEAD↔working diff (side="old") at a specific line. */
+export interface NavigateLineMessage {
+  type: "sourceLine";
+  block: string;
+  side: "old" | "new";
+  line: number;
+}
+
 /** Opens a Markdown link (external URL or workspace-local file). */
 export interface OpenLinkMessage {
   type: "openLink";
@@ -103,6 +111,7 @@ export type PageAction =
   | ApproveMessage
   | UnapproveMessage
   | NavigateMessage
+  | NavigateLineMessage
   | OpenLinkMessage;
 
 /** Page to host: an action with a call number, or the page asking for its first render. */
@@ -213,6 +222,19 @@ function decodeAction(value: Record<string, unknown>): PageAction | undefined {
         typeof value.target === "string" &&
         /^[0-9a-f]{64}$/.test(value.target)
         ? { type: value.type, block: value.block, target: value.target }
+        : undefined;
+    case "sourceLine":
+      return isId(value.block) &&
+        (value.side === "old" || value.side === "new") &&
+        typeof value.line === "number" &&
+        Number.isSafeInteger(value.line) &&
+        value.line >= 1
+        ? {
+            type: "sourceLine",
+            block: value.block,
+            side: value.side,
+            line: value.line,
+          }
         : undefined;
     case "openLink":
       return typeof value.href === "string" &&

@@ -635,6 +635,16 @@ button.reviewed {
   color: var(--vscode-editorLineNumber-foreground);
   user-select: none;
 }
+#document .review-block .line-number:not(:empty) {
+  cursor: pointer;
+}
+#document .review-block .line-number:not(:empty):hover {
+  color: var(
+    --vscode-editorLineNumber-activeForeground,
+    var(--vscode-textLink-foreground)
+  );
+  text-decoration: underline;
+}
 .diff-line.added {
   background: var(--vscode-diffEditor-insertedLineBackground);
 }

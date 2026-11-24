@@ -538,4 +538,24 @@ test("safe links render as anchors, unsafe schemes stay inert, and openLink deco
     decodePageMessage({ type: "openLink", href: "   ", call: 8 }),
     { type: "malformed", call: 8 },
   );
+  assert.deepEqual(
+    decodePageMessage({
+      type: "sourceLine",
+      block: "demo",
+      side: "new",
+      line: 10,
+      call: 9,
+    }),
+    { type: "sourceLine", block: "demo", side: "new", line: 10, call: 9 },
+  );
+  assert.deepEqual(
+    decodePageMessage({
+      type: "sourceLine",
+      block: "demo",
+      side: "new",
+      line: 0,
+      call: 10,
+    }),
+    { type: "malformed", call: 10 },
+  );
 });

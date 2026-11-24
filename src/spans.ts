@@ -363,6 +363,97 @@ export function overlaps(a: Core, b: Core, diff: FileDiff): boolean {
   return false;
 }
 
+/** Human-readable line ranges of a core's changed lines (working new lines and HEAD old lines). */
+export function describeCore(diff: FileDiff, [s, e]: Core): string {
+  const lines = diff.lines.slice(s, e + 1).filter(isChange);
+  const range = (numbers: number[]): string =>
+    numbers.length
+      ? numbers[0] === numbers.at(-1)
+        ? `${numbers[0]}`
+        : `${numbers[0]}-${numbers.at(-1)}`
+      : "";
+  const added = range(lines.flatMap((l) => (l.kind === "+" ? [l.new!] : [])));
+  const removed = range(lines.flatMap((l) => (l.kind === "-" ? [l.old!] : [])));
+  return [added, removed && `old:${removed}`].filter(Boolean).join(", ");
+}
+
+/** Reports spans whose core starts or ends inside a contiguous change run outside this capture. */
+export function splitRunProblems(diff: FileDiff, cores: Core[]): string[] {
+  const inCore = inside(cores);
+  const problems: string[] = [];
+  cores.forEach(([s, e], k) => {
+    const splitsStart =
+      isChange(diff.lines[s]) &&
+      s > 0 &&
+      isChange(diff.lines[s - 1]) &&
+      !inCore(s - 1);
+    const splitsEnd =
+      isChange(diff.lines[e]) &&
+      e + 1 < diff.lines.length &&
+      isChange(diff.lines[e + 1]) &&
+      !inCore(e + 1);
+    if (!splitsStart && !splitsEnd) return;
+    let runStart = s;
+    let runEnd = e;
+    if (splitsStart)
+      while (runStart > 0 && isChange(diff.lines[runStart - 1])) runStart--;
+    if (splitsEnd)
+      while (runEnd + 1 < diff.lines.length && isChange(diff.lines[runEnd + 1]))
+        runEnd++;
+    const where =
+      splitsStart && splitsEnd
+        ? "starts and ends"
+        : splitsStart
+          ? "starts"
+          : "ends";
+    problems.push(
+      `Span ${k + 1} ${where} inside a change run (full run: ${describeCore(diff, [runStart, runEnd])}). Extend the range to cover the whole run unless splitting is intentional.`,
+    );
+  });
+  return problems;
+}
+
+/** Uncovered change runs separated from the captured cores by at most maxContextGap context lines. */
+export function nearbyUncoveredRuns(
+  diff: FileDiff,
+  cores: Core[],
+  covered: Core[],
+  maxContextGap = 3,
+): Core[] {
+  const uncovered = uncoveredCores(diff, [...covered, ...cores]);
+  const changeBounds: Core[] = [];
+  for (const [cs, ce] of cores) {
+    let first = cs;
+    let last = ce;
+    while (first <= last && !isChange(diff.lines[first])) first++;
+    while (last >= first && !isChange(diff.lines[last])) last--;
+    if (first <= last) changeBounds.push([first, last]);
+  }
+  return uncovered.filter(([rs, re]) =>
+    changeBounds.some(([cs, ce]) => {
+      const gap = re < cs ? cs - re - 1 : rs > ce ? rs - ce - 1 : 0;
+      return gap > 0 && gap <= maxContextGap;
+    }),
+  );
+}
+
+/** Reorders each contiguous run of changed lines into standard unified diff order (- then +). */
+function unifyGroup(group: DiffLine[]): DiffLine[] {
+  const result: DiffLine[] = [];
+  for (let i = 0; i < group.length;) {
+    if (group[i].kind === " ") {
+      result.push(group[i++]);
+      continue;
+    }
+    const removed: DiffLine[] = [];
+    const added: DiffLine[] = [];
+    for (; i < group.length && group[i].kind !== " "; i++)
+      (group[i].kind === "-" ? removed : added).push(group[i]);
+    result.push(...removed, ...added);
+  }
+  return result;
+}
+
 /** Changed lines of the cores and the context they show in, grouped into contiguous hunks. */
 export function blockLines(
   diff: FileDiff,
@@ -389,7 +480,7 @@ export function blockLines(
           : { kind: " ", text: line.text, eol: line.eol, old: line.old },
       );
   }
-  return groups;
+  return groups.map(unifyGroup);
 }
 
 export interface InspectionLine extends DiffLine {

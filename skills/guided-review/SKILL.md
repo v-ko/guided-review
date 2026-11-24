@@ -103,6 +103,7 @@ A `review-diff` block shows changed lines of a file live: HEAD against the worki
    - `inspection.preview` uses the same hunks as the rendered block. Each hunk has `head`, `omittedLines` and `tail`; previews keep at most 16 lines per hunk. Long lines are cut at 500 characters with `omittedCharacters`. If anything is omitted, read that source before approving the selection.
    - Neighboring lines are inspection-only, not extra lines to stage. Added lines outside the core are excluded from rendered context, so inspect the neighbors even when the preview looks complete. Each line includes its diff `kind`, text and available old/new numbers.
    - Prefer complete declarations for a walkthrough. If only part of a function is intentional, say which excerpt the block shows. Spans of different blocks cannot overlap. To capture a block again, pass its id as `block`.
+   - `problems` also flags spans that start or end inside a contiguous change run (with the full run range). `notes` flags uncovered change runs within a few context lines of a captured range and overlaps with unapproved blocks in other sessions.
 3. Add an `id` (unique in the document, short kebab-case) to the returned block and put it in a `review-diff` fence inside a suggestion, next to the text that explains it:
 
 ````markdown

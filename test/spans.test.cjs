@@ -12,6 +12,9 @@ const {
   uncoveredCores,
   blockLines,
   captureInspection,
+  splitRunProblems,
+  nearbyUncoveredRuns,
+  describeCore,
   stageCores,
   staged,
 } = require("../out/src/spans.js");
@@ -326,4 +329,194 @@ test("capture inspection exposes cut declarations and abbreviates previews witho
     git("show", ":example.ts"),
     source.slice(0, 23).join("\n") + "\n",
   );
+});
+
+test("split change runs are reported with full run range, nearby uncovered runs are flagged, and blocks warn readers", async (t) => {
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "layout-suggest-split-run-")),
+  );
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const file = path.join(root, "service.py");
+  git("init", "-q");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  await fs.writeFile(
+    file,
+    [
+      "class Service:",
+      "    def start_integrity(self, fix):",
+      "        pass",
+      '        """Old doc."""',
+      "        return self._run()",
+      "",
+      "    def _run_integrity(self):",
+      "        a = 1",
+      "        b = 2",
+      "        return a + b",
+      "",
+    ].join("\n"),
+  );
+  git("add", "service.py");
+  git("commit", "-qm", "base");
+  await fs.writeFile(
+    file,
+    [
+      "class Service:",
+      "    def start_check(self, head):",
+      "        pass",
+      '        """New doc."""',
+      "        return self._run(head)",
+      "",
+      "    def _run_check(self):",
+      "        x = 10",
+      "        y = 20",
+      "        return x + y",
+      "",
+      "    def _apply_fix(self):",
+      "        return True",
+      "",
+    ].join("\n"),
+  );
+
+  const diff = await liveDiff(root, "service.py");
+
+  // Capturing the docstring+return leaves both adjacent change runs (signature above, _run_check below) within 3 context lines.
+  const docOnly = rangeCores(diff, ["4-5"]);
+  assert.deepEqual(docOnly.problems, []);
+  assert.deepEqual(splitRunProblems(diff, docOnly.cores), []);
+  const nearby = nearbyUncoveredRuns(diff, docOnly.cores, []);
+  assert.deepEqual(
+    nearby.map((run) => describeCore(diff, run)),
+    ["2, old:2", "7-13, old:7-10"],
+  );
+
+  // Including leading context in the range still reports the adjacent uncovered signature run.
+  const withLeadingContext = rangeCores(diff, ["3-5"]);
+  assert.deepEqual(
+    nearbyUncoveredRuns(diff, withLeadingContext.cores, []).map((run) =>
+      describeCore(diff, run),
+    ),
+    ["2, old:2", "7-13, old:7-10"],
+  );
+
+  // Capturing only the middle of the _run_check/_apply_fix replacement run reports a split run with the full run range.
+  const partial = rangeCores(diff, ["9-12"]);
+  assert.deepEqual(partial.problems, []);
+  const split = splitRunProblems(diff, partial.cores);
+  assert.equal(split.length, 1);
+  assert.match(split[0], /Span 1 starts and ends inside a change run/);
+  assert.match(split[0], /full run: 7-13, old:7-10/);
+
+  // Capturing the full replacement run produces no split-run problem.
+  const full = rangeCores(diff, ["7-13"]);
+  assert.deepEqual(splitRunProblems(diff, full.cores), []);
+
+  // Rendering an unapproved block that splits a change run warns the reader via block.notes.
+  const block = {
+    id: "partial-run",
+    repo: ".",
+    file: "service.py",
+    spans: partial.cores.map((core) => diff.span(core)),
+  };
+  const markdown = `\`\`\`review-diff\n${JSON.stringify(block)}\n\`\`\`\n`;
+  const rendered = await renderMarkdown(
+    markdown,
+    { documentPath: path.join(root, "review.md"), allowed: async () => true },
+    true,
+  );
+  assert.match(rendered.html, /splits a contiguous change run/);
+});
+
+test("blockLines renders unified diff order, hunks show one navigation bar, and gutter lines are clickable", async (t) => {
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "layout-suggest-unified-")),
+  );
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const file = path.join(root, "mod.ts");
+  git("init", "-q");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  await fs.writeFile(
+    file,
+    [
+      "export function demo() {",
+      "  const a = 1;",
+      "  const b = 2;",
+      "  const c = 3;",
+      "  const keep1 = true;",
+      "  const d = 4;",
+      "  const keep2 = true;",
+      "  const keep3 = true;",
+      "  const keep4 = true;",
+      "  const e = 5;",
+      "  return a + b + c + d + e;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  git("add", "mod.ts");
+  git("commit", "-qm", "base");
+  await fs.writeFile(
+    file,
+    [
+      "export function demo() {",
+      "  const a = 10;",
+      "  const b = 20;",
+      "  const c = 30;",
+      "  const keep1 = true;",
+      "  const d = 40;",
+      "  const keep2 = true;",
+      "  const keep3 = true;",
+      "  const keep4 = true;",
+      "  const e = 50;",
+      "  return a + b + c + d + e;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+
+  const diff = await liveDiff(root, "mod.ts");
+  const whole = rangeCores(diff, ["2-10"]);
+  const spans = whole.cores.map((core) => diff.span(core));
+  const groups = blockLines(
+    diff,
+    spans.map((span, k) => ({
+      start: whole.cores[k][0] - span.before,
+      length: span.before + span.lines + span.after,
+    })),
+    whole.cores,
+  );
+  // Multi-line replacement renders all removed lines before all added lines (no zebra striping).
+  const firstRun = groups[0]
+    .filter((l) => l.kind !== " ")
+    .slice(0, 6)
+    .map((l) => l.kind);
+  assert.deepEqual(firstRun, ["-", "-", "-", "+", "+", "+"]);
+
+  const block = { id: "demo", repo: ".", file: "mod.ts", spans };
+  const markdown = `\`\`\`review-diff\n${JSON.stringify(block)}\n\`\`\`\n`;
+  const rendered = await renderMarkdown(
+    markdown,
+    { documentPath: path.join(root, "review.md"), allowed: async () => true },
+    true,
+  );
+  // Edits 2-4 and 6 (separated by 1 context line) merge into one target; line 10 (gap of 3) is a second target.
+  const targets = navigationTargets(rendered.blocks[0]);
+  assert.deepEqual(
+    targets.map((target) => target.next),
+    [
+      [2, 6],
+      [10, 10],
+    ],
+  );
+  // The single rendered hunk still shows only one .diff-location bar covering lines 2-10.
+  assert.equal((rendered.html.match(/class="diff-location"/g) ?? []).length, 1);
+  assert.match(rendered.html, /lines 2-10/);
+  // Gutter line numbers stay lightweight with no extra per-line data attributes.
+  assert.match(rendered.html, /<span class="line-number">10<\/span>/);
+  assert.doesNotMatch(rendered.html, /data-action="sourceLine"/);
 });

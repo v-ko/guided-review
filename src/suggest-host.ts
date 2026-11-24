@@ -9,10 +9,13 @@ import { SyntaxHighlighter } from "./syntax.js";
 import { FileWatchers, type WatchTargets } from "./watchers.js";
 import {
   captureInspection,
+  describeCore,
   liveDiff,
+  nearbyUncoveredRuns,
   overlaps,
   rangeCores,
   repositoryOf,
+  splitRunProblems,
   stageCores,
   uncoveredCores,
   type Core,
@@ -32,6 +35,7 @@ import {
 import { markdownFile, Session, type Documents } from "./suggest-session.js";
 import {
   decodePageMessage,
+  type NavigateLineMessage,
   type NavigateMessage,
   type SuggestHostMessage,
 } from "./suggest-protocol.js";
@@ -234,7 +238,63 @@ export function registerSuggestHost(
       throw new Error(
         "The original location is unavailable. Capture the block again.",
       );
-    const diff = block.diff;
+    await openDiffOrSource(entry, block.diff, message.type, target);
+  }
+
+  async function navigateLine(
+    entry: Entry,
+    message: NavigateLineMessage,
+  ): Promise<void> {
+    const markdown = await entry.session.readDocument();
+    const { blocks } = parseBlocks(markdown);
+    await resolveBlocks(blocks, blockContext(entry.session.documentPath));
+    const block = blocks.find((block) => block.ref?.id === message.block);
+    if (!block?.diff || block.problems.length || entry.closed)
+      throw new Error(
+        "The original location is unavailable. Capture the block again.",
+      );
+    let target: NavigationTarget;
+    if (message.side === "new") {
+      target = {
+        id: "",
+        next: [message.line, message.line],
+        workingLine: message.line,
+      };
+    } else {
+      const lines = block.diff.lines;
+      const index = lines.findIndex((line) => line.old === message.line);
+      const exact = index >= 0 ? lines[index].new : undefined;
+      const following =
+        index >= 0
+          ? lines.slice(index + 1).find((line) => line.new !== undefined)?.new
+          : undefined;
+      const preceding =
+        index >= 0
+          ? lines
+              .slice(0, index)
+              .reverse()
+              .find((line) => line.new !== undefined)?.new
+          : undefined;
+      target = {
+        id: "",
+        old: [message.line, message.line],
+        workingLine: exact ?? following ?? (preceding ?? 0) + 1,
+      };
+    }
+    await openDiffOrSource(
+      entry,
+      block.diff,
+      message.side === "new" ? "source" : "diff",
+      target,
+    );
+  }
+
+  async function openDiffOrSource(
+    entry: Entry,
+    diff: FileDiff,
+    mode: "source" | "diff",
+    target: NavigationTarget,
+  ): Promise<void> {
     const file = vscode.Uri.file(path.join(diff.root, diff.file));
     const column = entry.panel?.viewColumn ?? vscode.ViewColumn.Active;
     const working =
@@ -245,7 +305,7 @@ export function registerSuggestHost(
       throw new Error(
         "The working file has unsaved changes. Save it before navigating.",
       );
-    if (message.type === "source") {
+    if (mode === "source") {
       if (!working)
         throw new Error(
           "This file was deleted. Use Open diff to inspect its original location.",
@@ -806,6 +866,9 @@ export function registerSuggestHost(
         case "diff":
           await navigate(entry, message);
           break;
+        case "sourceLine":
+          await navigateLine(entry, message);
+          break;
         case "openLink":
           await openLink(entry, message.href);
           break;
@@ -830,6 +893,10 @@ export function registerSuggestHost(
     const documentPath = entry.session.documentPath;
     const { blocks } = parseBlocks(await entry.session.readDocument());
     await resolveBlocks(blocks, blockContext(documentPath));
+    let otherBlocksPromise:
+      Promise<{ session: string; folder: string; block: Block }[]> | undefined;
+    const otherBlocks = () =>
+      (otherBlocksPromise ??= loadOtherSessionBlocks(entry.session.name));
     const results: object[] = [];
     for (const { file, ranges } of input.files) {
       const problems: string[] = [];
@@ -866,7 +933,7 @@ export function registerSuggestHost(
                 : undefined);
             if (other)
               problems.push(
-                `Lines ${describe(diff, core)} overlap ${other === "this call" ? "another range" : `block ${other}`}.`,
+                `Lines ${describeCore(diff, core)} overlap ${other === "this call" ? "another range" : `block ${other}`}.`,
               );
             else cores.push(core);
           }
@@ -880,13 +947,35 @@ export function registerSuggestHost(
         for (const core of cores) {
           const span = diff.span(core);
           if (span) {
-            spans.push({ ...span, shows: describe(diff, core) });
+            spans.push({ ...span, shows: describeCore(diff, core) });
             captured.push(core);
           } else
             problems.push(
-              `Lines ${describe(diff, core)} repeat too often to anchor uniquely.`,
+              `Lines ${describeCore(diff, core)} repeat too often to anchor uniquely.`,
             );
         }
+        problems.push(...splitRunProblems(diff, captured));
+        const notes: string[] = [];
+        if (ranges?.length && captured.length) {
+          for (const run of nearbyUncoveredRuns(
+            diff,
+            captured,
+            taken.map((t) => t.core),
+          ))
+            notes.push(
+              `Uncovered change run (${describeCore(diff, run)}) sits within a few context lines of this capture.`,
+            );
+        }
+        if (captured.length)
+          notes.push(
+            ...(await otherSessionOverlaps(
+              await otherBlocks(),
+              root,
+              relative,
+              captured,
+              diff,
+            )),
+          );
         const repo =
           path
             .relative(path.dirname(documentPath), root)
@@ -905,6 +994,7 @@ export function registerSuggestHost(
           }),
           ...(!ranges?.length && !spans.length && { covered: true }),
           ...(problems.length && { problems }),
+          ...(notes.length && { notes }),
         });
       } catch (error) {
         results.push({
@@ -916,19 +1006,57 @@ export function registerSuggestHost(
     return { files: results };
   }
 
-  function describe(diff: FileDiff, [s, e]: Core): string {
-    const lines = diff.lines.slice(s, e + 1).filter((l) => l.kind !== " ");
-    const range = (numbers: number[]): string =>
-      numbers.length
-        ? numbers[0] === numbers.at(-1)
-          ? `${numbers[0]}`
-          : `${numbers[0]}-${numbers.at(-1)}`
-        : "";
-    const added = range(lines.flatMap((l) => (l.kind === "+" ? [l.new!] : [])));
-    const removed = range(
-      lines.flatMap((l) => (l.kind === "-" ? [l.old!] : [])),
-    );
-    return [added, removed && `old:${removed}`].filter(Boolean).join(", ");
+  /** Loads unapproved blocks from all other sessions once per capture call. */
+  async function loadOtherSessionBlocks(
+    currentSession: string,
+  ): Promise<{ session: string; folder: string; block: Block }[]> {
+    const found: { session: string; folder: string; block: Block }[] = [];
+    for (const name of await sessionNames()) {
+      if (name === currentSession) continue;
+      const docPath = await storedDocument(name);
+      const target = docPath ?? path.join(storage, name, "document.md");
+      const realDoc = await fs.realpath(target).catch(() => undefined);
+      if (!realDoc || (docPath && !(await allowed(realDoc)))) continue;
+      const markdown = await fs
+        .readFile(realDoc, "utf8")
+        .catch(() => undefined);
+      if (!markdown) continue;
+      const folder = path.dirname(realDoc);
+      for (const block of parseBlocks(markdown).blocks)
+        if (block.ref && !block.approved)
+          found.push({ session: name, folder, block });
+    }
+    return found;
+  }
+
+  /** Reports unapproved blocks in other sessions that overlap the captured cores. */
+  async function otherSessionOverlaps(
+    candidates: { session: string; folder: string; block: Block }[],
+    root: string,
+    file: string,
+    cores: Core[],
+    diff: FileDiff,
+  ): Promise<string[]> {
+    const notes: string[] = [];
+    for (const { session, folder, block } of candidates) {
+      if (!block.ref || block.ref.file !== file) continue;
+      const blockRoot = await fs
+        .realpath(path.resolve(folder, block.ref.repo))
+        .catch(() => undefined);
+      if (blockRoot !== root) continue;
+      for (const span of block.ref.spans) {
+        const found = diff.locate(span);
+        if ("problem" in found) continue;
+        const hit = cores.find((core) => overlaps(core, found.core, diff));
+        if (hit) {
+          notes.push(
+            `Lines ${describeCore(diff, hit)} also appear in unapproved block "${block.ref.id}" of session "${session}".`,
+          );
+          break;
+        }
+      }
+    }
+    return notes;
   }
 
   async function deleteSessions(): Promise<void> {
