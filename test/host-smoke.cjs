@@ -243,7 +243,7 @@ async function run() {
       suggestions: [
         {
           from: "The agent changes the document only through suggestions",
-          to: "now in section 3), .vscode/mcp.json.",
+          to: "now in section 3), `.vscode/mcp.json`.",
           replacement:
             "- The agent changes the document only through suggestions.\n\n## 1. Library\n\nThe message changes.\n\n```review-diff\n" +
             JSON.stringify(block) +
@@ -426,7 +426,7 @@ async function run() {
           replacement: "## 1. Start here\n\nFollow the entrypoint.\n",
         },
         {
-          after: JSON.stringify(block),
+          anchor: JSON.stringify(block),
           replacement: "Next, follow the session.",
         },
       ],
@@ -503,7 +503,7 @@ async function run() {
       session,
       suggestions: [
         {
-          after: JSON.stringify(block),
+          anchor: JSON.stringify(block),
           replacement: "After the approved record.",
         },
       ],
@@ -825,7 +825,7 @@ async function run() {
     });
     assert.equal(await sendRequest("Why this change?"), "Send");
     const question = (await feedback).events.find(
-      (event) => event.type === "request",
+      (event) => event.type === "reader.request",
     );
     assert.equal(question.text, "Why this change?");
     const writtenComment = await invokeTool("guidedReview_addComment", {
@@ -963,7 +963,7 @@ async function run() {
     });
     await sendRequest("Explain this part.");
     const quotedRequest = (await quotedFeedback).events.find(
-      (event) => event.type === "request",
+      (event) => event.type === "reader.request",
     );
     assert.equal(quotedRequest.text, "Explain this part.");
     assert.deepEqual(quotedRequest.selection, {
@@ -990,7 +990,7 @@ async function run() {
       suggestions: [
         {
           operation: "insert-table-rows",
-          after: "Session",
+          anchor: "Session",
           replacement: "| Queue | Actions | Different |",
         },
       ],
@@ -1038,7 +1038,7 @@ async function run() {
       suggestions: [
         {
           operation: "insert-list-items",
-          after: "Parent item",
+          anchor: "Parent item",
           replacement: "- Added sibling",
         },
       ],
@@ -1205,7 +1205,7 @@ async function run() {
       session,
       suggestions: [
         {
-          after: "Jump test intro.",
+          anchor: "Jump test intro.",
           replacement: "## Inserted diagram\n\n" + diagram,
         },
       ],

@@ -16,49 +16,55 @@ The suggestion session shows a Markdown document next to your suggestions. Follo
 
 ## Suggestions
 
-Add suggestions with `guidedReview_addSuggestions`; `guidedReview_listSuggestions` shows the current ones and their problems. All your changes go through suggestions, even on an empty document. Follow the user's task rather than defaulting to restructuring. Present at most 2-3 bullet points at a time, then wait for feedback before continuing.
+Add suggestions with `guidedReview_addSuggestions` (with optional 0-based `index`, defaulting to `0` / top); reorder pending suggestions with `guidedReview_moveSuggestions` (`ids` in desired order + 0-based target `index`); inspect them with `guidedReview_listSuggestions`. All your changes go through suggestions, even on an empty document. Follow the user's task rather than defaulting to restructuring. Present at most 2-3 bullet points at a time, then wait for feedback before continuing.
 
 `guidedReview_listSuggestions` returns the exact `replacement` Markdown by default, alongside each suggestion's id, anchors, kind and current problems. Pass `ids` to inspect specific pending suggestions in saved order; unknown ids are errors, and `ids: []` returns none. Set `includeContent: false` for a compact inventory. Use this to recover pending content after reconnecting instead of recreating proposals from memory.
 
-Suggestions have a kind. layout (the default) only restructures: keep the wording, since the view shows it by colouring the text it keeps. edit changes wording, shown to the reader as a word diff; offer edits only when the reader's request asks for wording changes, and give them a from/to span.
+Suggestions have a kind. layout (the default) only restructures: keep the wording, since the view shows it by colouring the text it keeps. edit changes wording, shown to the reader as a word diff; offer edits only when the reader's request asks for wording changes, and give them a `replace` with `from`/`to`.
 
-A suggestion replaces the span from..to, inserts after a quote, or appends to the end without an anchor. Quotes must be plain text without Markdown syntax (`**`, backticks, links, or block markers like `#` or `-`); from and after must be unique. A `layout` span covering whole lines also replaces their markers (`-`, `1.`, `#`, `>`), so repeat what you keep; a single-line `edit` keeps the existing block marker unless the replacement supplies one. A span covers the inline markup around or inside it (`**`, `` ` ``, links), so repeat inline markup you keep in the replacement.
+Anchors match literal Markdown source text (including `**`, backticks, links, `#`, `-`) or a safe linear-time regex (`{"regex": "..."}`, without backreferences, lookarounds, or nested quantifiers). `from` and non-empty `anchor` must be unique in the document; `to` must be unambiguous at or after `from`. An empty `anchor` (`""` or omitted) targets the document boundary: `place: "before"` inserts at the beginning, `place: "after"` (default) appends to the end. At runtime, resolved anchor positions are tracked and shifted automatically as the document changes.
 
-Choose an explicit `operation`: `replace`, `insert-block`, `insert-list-items` or `insert-table-rows`. Anchors are readable plain-text quotes, not literal source edits. Missing or ambiguous anchors and unsupported structures return problems. For compatibility, omitting the operation still means replace with from/to, otherwise insert-block.
+Choose an explicit `operation`: `replace`, `insert-block`, `insert-list-items`, `insert-table-rows`, or `move`. Missing or ambiguous anchors and unsupported structures return problems. For compatibility, omitting `operation` means `replace` with `from`/`to`, otherwise `insert-block`.
 
-`replace` keeps fenced examples/diagrams, tables and review-reference/recorded-approval pairs whole: supply the complete replacement unit. Ordinary paragraph and list endpoints stay exact. `insert-block` adds spacing and inserts after the quoted container, never inside a fence; appending a list right after a tight list of the same marker joins them into one tight list.
+`replace` keeps fenced examples/diagrams, tables and review-reference/recorded-approval pairs whole: supply the complete replacement unit. Ordinary paragraph and list endpoints stay exact. A `layout` span covering whole lines also replaces their markers (`-`, `1.`, `#`, `>`), so repeat what you keep; a single-line `edit` keeps the existing block marker unless the replacement supplies one.
 
-`insert-list-items` adds single-line sibling items after the complete target item, including its children. Supply marked items; the planner uses the target indentation and marker style. New ordered items count up from the target number; existing numbers do not change. Nested replacement payloads and list items inside block quotes are unsupported.
+`insert-block` adds spacing and inserts `before` or `after` (via `place`, default `"after"`) the anchored container, never inside a fence; appending a list right after a tight list of the same marker joins them into one tight list.
 
-`insert-table-rows` adds headerless pipe-table rows after a body row, or after the delimiter when quoting a header. Supply the target column count and no header/delimiter. The same operation provides row-only card rendering and a row navigation target. Nested tables are unsupported. For example:
+`insert-list-items` adds single-line sibling items `before` or `after` the anchored list item (including its children when `after`). Supply marked items; the planner uses the target indentation and marker style. Nested replacement payloads and list items inside block quotes are unsupported.
+
+`insert-table-rows` adds headerless pipe-table rows `before` a body row or `after` a body row (or after the delimiter when anchoring a header row). Supply the target column count and no header/delimiter. Nested tables are unsupported. For example:
 
 ```json
 {
   "operation": "insert-table-rows",
-  "after": "Similar responsibilities",
+  "anchor": "Similar responsibilities",
+  "place": "after",
   "replacement": "| Queue | Actions | Different execution models |"
 }
 ```
 
-`mode` and `preview` are no longer accepted. Saved literal/preview proposals remain visible with an incompatibility problem; inspect or remove them and recreate with an operation rather than accepting them as block edits.
+`move` relocates the block/range `from`..`to` to `anchor` + `place` (or document start/end when `anchor` is empty). Do not supply `replacement`.
+
+Legacy `mode`, `preview`, and `after` proposals remain visible with an incompatibility problem; remove them and recreate with the current anchor schema.
 
 Remove stale suggestions with `guidedReview_removeSuggestions`. An empty list shows OK in the view.
 
 ## Feedback loop
 
-Call `guidedReview_waitForFeedback` to wait until the reader asks for new suggestions. Call it again on timeout; do not advance without feedback. Re-read the document after each answer. Requests arrive as `{"type":"request","text"?,"selection"?:{"text","source"},"selected"?,"accepted"?,"declined"?,"outdated"?}`:
+Call `guidedReview_waitForFeedback` to wait until the reader sends feedback. Call it again on timeout; do not advance without feedback. Re-read the document after each answer. On Send, the session event stream is flushed and returned as `events`:
 
-The returned `suggestions` are compact by default. Pass `includeContent: true` to include their exact `replacement` Markdown, or inspect selected ids with `guidedReview_listSuggestions`. Declined suggestions in feedback already include their original content.
+- `suggestion.accepted`: `{type, id}` — suggestion applied to the document since the previous Send.
+- `suggestion.declined`: `{type, suggestion}` — suggestion rejected by the reader (already removed; includes original content). Do not offer it again unchanged.
+- `anchor.ambiguous`: `{type, id, field, matches}` — a document edit made another pending suggestion's anchor non-unique; its runtime position was still shifted cleanly, so update or replace its anchor if needed.
+- `anchor.broken`: `{type, id, problems}` — a document edit overlapped/modified a pending suggestion's anchored text.
+- `blocks.outdated`: `{type, blocks}` — code blocks whose lines changed. Capture them again (below) and suggest the updated block.
+- `reader.request`: `{type, text?, selection?, selected?}` — the reader's prompt, optional selected rendered text (`source`: `"document"`, `"comment"`, or suggestion id), and optional selected suggestion card id.
 
-- text guides the next suggestions and wins over the defaults above when they conflict; without it, offer more of the same kind. selection is rendered text the reader selected; source is "document", "comment" for the agent's reply, or the suggestion id it was selected in.
-- selected: id of the suggestion the reader picked out; text is about it (for example, rework it). It stays in the view until you remove it.
-- accepted: ids applied to the document since the previous request. Accepts may break other suggestions' quotes; the returned list shows their problems.
-- declined: suggestions the reader rejected, already removed. Do not offer them again unchanged; text may say why.
-- outdated: code blocks whose lines changed. Capture them again (below) and suggest the updated block.
+The returned `suggestions` are compact by default. Pass `includeContent: true` to include their exact `replacement` Markdown, or inspect selected ids with `guidedReview_listSuggestions`.
 
 The reader uses one **Send** button, labelled **Suggest** when the prompt is empty. Based on their text and context, choose whether to offer suggestions or answer with a comment. For explanations and discussion, call `guidedReview_addComment` with the `session` and nonempty `markdown`; no request ID is needed. It returns the saved `revision` and exact `markdown`. A comment does not edit the document or change suggestions. Currently only the latest comment is saved and shown, not a history. Then wait again.
 
-For each reader request, offer suggestions or reply with a comment, not both. When offering suggestions, put any needed explanation in the suggestions; do not also post an acknowledgement, affirmation or progress comment. Use a comment when the reader needs an answer or discussion instead of document changes.
+For each reader request, prefer offering **either** suggestions **or** a comment rather than both. Avoid pairing suggestions with filler acknowledgements, affirmations, or progress comments. You may send both when the reader genuinely needs both document changes and a separate explanation, caveat, or question. Use a comment alone when the reader needs an answer or discussion instead of document changes.
 
 After opening or rejoining a session, call `guidedReview_readComment` before replacing its previous explanation. It returns `{comment: {revision, markdown}}`, or `{comment: null}` when none exists. This recovers exact saved Markdown even when chat tool history is unavailable. It does not recover reader requests or delivery state.
 

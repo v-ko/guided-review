@@ -1,9 +1,11 @@
 import type { Mermaid } from "mermaid";
+import { ArrowsOverlay } from "./arrows.mjs";
 import { diagramTheme } from "./theme.mjs";
 import { fromEmbed, replaceKeepingFrames, startEmbeds } from "./embeds.mjs";
 import { diffText, findQuote, matchText } from "./match.mjs";
 import type {
   AgentState,
+  AnchorSpec,
   PageAction,
   PageMessage,
   RenderMessage,
@@ -12,6 +14,7 @@ import type {
   StatusMessage,
   SuggestHostMessage,
   SuggestionView,
+  TargetLocationView,
 } from "../src/suggest-protocol.js";
 
 interface VsCodeApi {
@@ -50,6 +53,9 @@ const promptCancel = requiredElement("prompt-cancel", HTMLButtonElement);
 const commentPanel = requiredElement("comment-panel");
 const commentToggle = requiredElement("comment-toggle", HTMLButtonElement);
 const commentReply = requiredElement("comment-reply");
+const columnDivider = requiredElement("column-divider");
+const commentDivider = requiredElement("comment-divider");
+const splitHandle = requiredElement("split-handle");
 const main = document.querySelector("main")!;
 const sidebar = requiredElement("sidebar");
 const selectionView = requiredElement("selection");
@@ -58,29 +64,86 @@ const selectionText = requiredElement("selection-text");
 const declinedView = requiredElement("declined");
 const documentName = requiredElement("document-name");
 const agentView = requiredElement("agent");
+const overlayArrows = document.querySelector<SVGSVGElement>("#overlay-arrows");
+if (!(overlayArrows instanceof SVGSVGElement))
+  throw new Error("Missing required element: overlay-arrows");
+const arrows = new ArrowsOverlay(
+  overlayArrows,
+  main,
+  documentView,
+  suggestionsView,
+);
+
+function formatAnchorLabel(
+  anchor: AnchorSpec | undefined,
+  maxLength?: number,
+): string {
+  if (anchor === undefined) return "";
+  const raw = typeof anchor === "string" ? anchor : `/${anchor.regex}/`;
+  const compact = raw.replace(/\s+/g, " ").trim();
+  if (!maxLength || compact.length <= maxLength) return compact;
+  return `${compact.slice(0, maxLength - 1).trimEnd()}…`;
+}
 
 const vscode = acquireVsCodeApi();
 const viewState: ViewState = vscode.getState() ?? {};
+let floatingActionsRaf = 0;
+function scheduleFloatingActions(): void {
+  if (floatingActionsRaf) return;
+  floatingActionsRaf = requestAnimationFrame(() => {
+    floatingActionsRaf = 0;
+    updateFloatingActions();
+  });
+}
+function updateFloatingActions(): void {
+  const sugRect = suggestionsView.getBoundingClientRect();
+  for (const cardEl of suggestionsView.querySelectorAll<HTMLElement>(".card")) {
+    const actions = cardEl.querySelector<HTMLElement>(":scope > .actions");
+    if (!actions) continue;
+    const cardRect = cardEl.getBoundingClientRect();
+    const header = cardEl.querySelector<HTMLElement>(":scope > header");
+    const minVisible = Math.max(
+      140,
+      (header?.getBoundingClientRect().height ?? 0) + 96,
+    );
+    const shouldFloat =
+      cardRect.bottom > sugRect.bottom + 4 &&
+      sugRect.bottom - cardRect.top >= minVisible;
+    actions.classList.toggle("floating", shouldFloat);
+  }
+}
 function saveViewState(): void {
   vscode.setState(viewState);
+}
+function updateSplitHandle(): void {
+  scheduleFloatingActions();
+  const visible = !commentPanel.hidden && !viewState.commentCollapsed;
+  splitHandle.hidden = !visible;
+  if (!visible) return;
+  const mainRect = main.getBoundingClientRect();
+  const colRect = columnDivider.getBoundingClientRect();
+  const rowRect = commentDivider.getBoundingClientRect();
+  splitHandle.style.left = `${colRect.left + colRect.width / 2 - mainRect.left}px`;
+  splitHandle.style.top = `${rowRect.top + rowRect.height / 2 - mainRect.top}px`;
 }
 function setCommentCollapsed(collapsed: boolean): void {
   viewState.commentCollapsed = collapsed;
   commentPanel.classList.toggle("collapsed", collapsed);
   commentToggle.setAttribute("aria-expanded", String(!collapsed));
   saveViewState();
+  updateSplitHandle();
 }
 setCommentCollapsed(viewState.commentCollapsed === true);
 function setDocumentWidth(value: number): void {
   viewState.documentWidth = Math.max(20, Math.min(80, value));
   main.style.setProperty("--document-width", `${viewState.documentWidth}%`);
-  const divider = requiredElement("column-divider");
-  divider.setAttribute(
+  columnDivider.setAttribute(
     "aria-valuenow",
     String(Math.round(viewState.documentWidth)),
   );
-  divider.setAttribute("aria-valuemin", "20");
-  divider.setAttribute("aria-valuemax", "80");
+  columnDivider.setAttribute("aria-valuemin", "20");
+  columnDivider.setAttribute("aria-valuemax", "80");
+  updateSplitHandle();
 }
 function setCommentHeight(value: number): void {
   const limit = sidebar.clientHeight * 0.65;
@@ -90,32 +153,35 @@ function setCommentHeight(value: number): void {
     "--comment-height",
     `${viewState.commentHeight}px`,
   );
-  const divider = requiredElement("comment-divider");
-  divider.setAttribute(
+  commentDivider.setAttribute(
     "aria-valuenow",
     String(Math.round(viewState.commentHeight)),
   );
-  divider.setAttribute("aria-valuemin", String(Math.round(minimum)));
-  divider.setAttribute("aria-valuemax", String(Math.round(limit)));
+  commentDivider.setAttribute("aria-valuemin", String(Math.round(minimum)));
+  commentDivider.setAttribute("aria-valuemax", String(Math.round(limit)));
+  updateSplitHandle();
 }
 setDocumentWidth(viewState.documentWidth ?? 60);
 setCommentHeight(viewState.commentHeight ?? 200);
 function resizer(
   element: HTMLElement,
   move: (event: PointerEvent) => void,
-  step: (event: KeyboardEvent) => void,
+  step: (event: KeyboardEvent) => boolean,
+  linked: HTMLElement[] = [],
 ): void {
   element.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
     element.setPointerCapture(event.pointerId);
     element.classList.add("dragging");
+    for (const other of linked) other.classList.add("dragging");
   });
   element.addEventListener("pointermove", (event) => {
     if (element.hasPointerCapture(event.pointerId)) move(event);
   });
   const finish = () => {
     element.classList.remove("dragging");
+    for (const other of linked) other.classList.remove("dragging");
     saveViewState();
   };
   element.addEventListener("lostpointercapture", finish);
@@ -125,45 +191,80 @@ function resizer(
   });
   element.addEventListener("keydown", (event) => {
     if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
       !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
     )
       return;
+    if (!step(event)) return;
     event.preventDefault();
-    step(event);
     saveViewState();
   });
 }
 resizer(
-  requiredElement("column-divider"),
+  columnDivider,
   (event) => {
     const bounds = main.getBoundingClientRect();
     setDocumentWidth((100 * (event.clientX - bounds.left)) / bounds.width);
   },
   (event) => {
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight")
-      setDocumentWidth(
-        (viewState.documentWidth ?? 60) + (event.key === "ArrowRight" ? 2 : -2),
-      );
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return false;
+    setDocumentWidth(
+      (viewState.documentWidth ?? 60) + (event.key === "ArrowRight" ? 2 : -2),
+    );
+    return true;
   },
 );
 resizer(
-  requiredElement("comment-divider"),
+  commentDivider,
   (event) => {
     setCommentHeight(sidebar.getBoundingClientRect().bottom - event.clientY);
   },
   (event) => {
-    if (event.key === "ArrowUp" || event.key === "ArrowDown")
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return false;
+    setCommentHeight(
+      (viewState.commentHeight ?? 200) + (event.key === "ArrowUp" ? 20 : -20),
+    );
+    return true;
+  },
+);
+resizer(
+  splitHandle,
+  (event) => {
+    const bounds = main.getBoundingClientRect();
+    setDocumentWidth((100 * (event.clientX - bounds.left)) / bounds.width);
+    setCommentHeight(sidebar.getBoundingClientRect().bottom - event.clientY);
+  },
+  (event) => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      setDocumentWidth(
+        (viewState.documentWidth ?? 60) + (event.key === "ArrowRight" ? 2 : -2),
+      );
+      return true;
+    }
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       setCommentHeight(
         (viewState.commentHeight ?? 200) + (event.key === "ArrowUp" ? 20 : -20),
       );
+      return true;
+    }
+    return false;
   },
+  [columnDivider, commentDivider],
 );
 commentToggle.addEventListener("click", () =>
   setCommentCollapsed(!viewState.commentCollapsed),
 );
-window.addEventListener("resize", () =>
-  setCommentHeight(viewState.commentHeight ?? 200),
-);
+window.addEventListener("resize", () => {
+  setCommentHeight(viewState.commentHeight ?? 200);
+  updateSplitHandle();
+  updateFloatingActions();
+});
+suggestionsView.addEventListener("scroll", scheduleFloatingActions, {
+  passive: true,
+});
 const replies = new Map<number, (error: string | undefined) => void>();
 let calls = 0;
 
@@ -291,11 +392,18 @@ function card(
   fingerprint: string,
 ): { element: HTMLElement; replacement: HTMLElement; jump: HTMLButtonElement } {
   const element = document.createElement("article");
-  const replaces = suggestion.from !== undefined;
-  element.className = replaces ? `card ${suggestion.kind}` : "card insert";
+  const isMove = suggestion.operation === "move";
+  const replaces = suggestion.from !== undefined && !isMove;
+  element.className = isMove
+    ? "card move"
+    : replaces
+      ? `card ${suggestion.kind}`
+      : "card insert";
   element.classList.toggle("selected", chosen === suggestion.id);
   element.dataset.id = suggestion.id;
   element.title = "Click to select it for the next request";
+  element.addEventListener("mouseenter", () => arrows.setActive(suggestion.id));
+  element.addEventListener("mouseleave", () => arrows.setActive(undefined));
   element.addEventListener("click", (event) => {
     // Buttons and links act on their own; a click that ends a text selection is not a pick.
     if ((event.target as Element).closest("button, a") || sentId) return;
@@ -303,6 +411,7 @@ function card(
     chosen = chosen === suggestion.id ? undefined : suggestion.id;
     for (const other of suggestionsView.querySelectorAll<HTMLElement>(".card"))
       other.classList.toggle("selected", other.dataset.id === chosen);
+    arrows.setSelected(chosen);
   });
   const header = document.createElement("header");
   const badge = document.createElement("span");
@@ -312,11 +421,43 @@ function card(
   jump.type = "button";
   jump.className = "anchor";
   jump.title = "Show in the document";
-  jump.textContent = replaces
-    ? `${suggestion.kind === "edit" ? "Rewords" : "Replaces"} “${suggestion.from}” … “${suggestion.to}”`
-    : suggestion.after !== undefined
-      ? `Inserts after “${suggestion.after}”`
-      : "Appends to the end";
+  const place = suggestion.place ?? "after";
+  const shortAnchor = formatAnchorLabel(suggestion.anchor, 36);
+  const fullAnchor = formatAnchorLabel(suggestion.anchor);
+  const shortFrom = formatAnchorLabel(suggestion.from, 24);
+  const shortTo = formatAnchorLabel(suggestion.to, 24);
+  const fullFrom = formatAnchorLabel(suggestion.from);
+  const fullTo = formatAnchorLabel(suggestion.to);
+  if (isMove) {
+    const destShort = shortAnchor
+      ? `${place} “${shortAnchor}”`
+      : place === "before"
+        ? "to the beginning"
+        : "to the end";
+    const destFull = fullAnchor
+      ? `${place} “${fullAnchor}”`
+      : place === "before"
+        ? "to the beginning"
+        : "to the end";
+    jump.textContent =
+      shortFrom === shortTo
+        ? `Moves “${shortFrom}” ${destShort}`
+        : `Moves “${shortFrom}” … “${shortTo}” ${destShort}`;
+    jump.title = `Show in the document — Moves “${fullFrom}” … “${fullTo}” ${destFull}`;
+  } else if (replaces) {
+    const verb = suggestion.kind === "edit" ? "Rewords" : "Replaces";
+    jump.textContent =
+      shortFrom === shortTo
+        ? `${verb} “${shortFrom}”`
+        : `${verb} “${shortFrom}” … “${shortTo}”`;
+    jump.title = `Show in the document — ${verb} “${fullFrom}” … “${fullTo}”`;
+  } else if (shortAnchor) {
+    jump.textContent = `Inserts ${place} “${shortAnchor}”`;
+    jump.title = `Show in the document — Inserts ${place} “${fullAnchor}”`;
+  } else {
+    jump.textContent =
+      place === "before" ? "Inserts at the beginning" : "Appends to the end";
+  }
   jump.addEventListener("click", () => showSite(suggestion.id));
   header.append(badge, jump);
   const replacement = document.createElement("div");
@@ -377,51 +518,118 @@ function showSite(id: string): void {
     );
 }
 
-/** Marks where an insertion lands: after its quote, or at the end of the document. */
-function insertMarker(suggestion: SuggestionView, root = documentView): void {
-  const marker = document.createElement("span");
-  marker.className = `insertion ${siteClass(suggestion.id)}`;
-  marker.dataset.label = suggestion.id;
-  if (suggestion.after === undefined) {
+/** Places an insertion or move-destination marker in the rendered document. */
+function placeMarker(
+  marker: HTMLElement,
+  target: TargetLocationView | undefined,
+  anchorText: string,
+  operation: SuggestionView["operation"],
+  root: HTMLElement,
+  addSiteClass?: string,
+): void {
+  const place = target?.place ?? "after";
+  if (target?.boundary === "start") {
+    root.prepend(marker);
+    return;
+  }
+  if (target?.boundary === "end" || (!anchorText && !target?.structural)) {
     root.append(marker);
     return;
   }
-  if (suggestion.target?.structural) {
-    const destination = structuralSite(suggestion, root);
+  if (target?.structural) {
+    const destination = structuralSiteFor(target, operation, root);
     if (!destination) return;
-    destination.classList.add(siteClass(suggestion.id));
-    if (destination.tagName === "TR")
-      destination.lastElementChild?.append(marker);
-    else if (destination.tagName === "LI") destination.append(marker);
-    else destination.after(marker);
+    if (addSiteClass) destination.classList.add(addSiteClass);
+    if (destination.tagName === "TR") {
+      if (place === "before") destination.firstElementChild?.prepend(marker);
+      else destination.lastElementChild?.append(marker);
+    } else if (destination.tagName === "LI") {
+      if (place === "before") destination.prepend(marker);
+      else destination.append(marker);
+    } else {
+      if (place === "before") destination.before(marker);
+      else destination.after(marker);
+    }
     return;
   }
   // Re-indexed per marker: decorations and earlier markers split text nodes.
   const index = textIndex(root, true);
-  const found = findQuote(index.text, suggestion.after, 0);
-  if (!found) return;
-  let n = 0;
-  while (n + 1 < index.nodes.length && index.offsets[n + 1] < found[1]) n++;
-  const node = index.nodes[n];
-  if (node instanceof Text) node.splitText(found[1] - index.offsets[n]);
-  node.after(marker);
+  const found = anchorText ? findQuote(index.text, anchorText, 0) : undefined;
+  if (found) {
+    const offset = place === "before" ? found[0] : found[1];
+    let n = 0;
+    while (
+      n + 1 < index.nodes.length &&
+      (place === "before"
+        ? index.offsets[n + 1] <= offset
+        : index.offsets[n + 1] < offset)
+    )
+      n++;
+    const node = index.nodes[n];
+    if (place === "before") {
+      if (node instanceof Text) {
+        const tail = node.splitText(offset - index.offsets[n]);
+        tail.before(marker);
+      } else {
+        node.before(marker);
+      }
+    } else {
+      if (node instanceof Text) node.splitText(offset - index.offsets[n]);
+      node.after(marker);
+    }
+    return;
+  }
+  const fallback = structuralSiteFor(target, operation, root);
+  if (!fallback) return;
+  if (place === "before") fallback.before(marker);
+  else fallback.after(marker);
 }
 
-function structuralSite(
+/** Marks where an insertion lands: before/after its anchor, or at the start/end of the document. */
+function insertMarker(suggestion: SuggestionView, root = documentView): void {
+  const marker = document.createElement("span");
+  marker.className = `insertion ${siteClass(suggestion.id)}`;
+  marker.dataset.label = suggestion.id;
+  const anchorText =
+    suggestion.matched?.anchor ||
+    (typeof suggestion.anchor === "string" ? suggestion.anchor : "");
+  placeMarker(
+    marker,
+    suggestion.target,
+    anchorText,
+    suggestion.operation,
+    root,
+    siteClass(suggestion.id),
+  );
+}
+
+/** Marks where a moved block will land in the document. */
+function moveDestinationMarker(
   suggestion: SuggestionView,
+  root = documentView,
+): void {
+  const marker = document.createElement("span");
+  marker.className = `move-dest move-dest-${suggestion.id}`;
+  marker.dataset.label = suggestion.id;
+  const anchorText =
+    suggestion.matched?.anchor ||
+    (typeof suggestion.anchor === "string" ? suggestion.anchor : "");
+  placeMarker(marker, suggestion.destination, anchorText, "insert-block", root);
+}
+
+function structuralSiteFor(
+  target: TargetLocationView | undefined,
+  operation: SuggestionView["operation"],
   root: HTMLElement,
 ): HTMLElement | undefined {
-  const target = suggestion.target;
   if (!target) return undefined;
   const candidates = [
     ...root.querySelectorAll<HTMLElement>("[data-source-start]"),
   ]
     .filter(
       (element) =>
-        (suggestion.operation !== "insert-table-rows" ||
-          element.tagName === "TR") &&
-        (suggestion.operation !== "insert-list-items" ||
-          element.tagName === "LI") &&
+        (operation !== "insert-table-rows" || element.tagName === "TR") &&
+        (operation !== "insert-list-items" || element.tagName === "LI") &&
         Number(element.dataset.sourceStart) <= target.startLine &&
         Number(element.dataset.sourceEnd) >= target.endLine,
     )
@@ -438,6 +646,13 @@ function structuralSite(
       Number(element.dataset.sourceStart) >= target.startLine &&
       Number(element.dataset.sourceStart) < target.endLine,
   );
+}
+
+function structuralSite(
+  suggestion: SuggestionView,
+  root: HTMLElement,
+): HTMLElement | undefined {
+  return structuralSiteFor(suggestion.target, suggestion.operation, root);
 }
 
 let mermaid: Mermaid | undefined;
@@ -639,6 +854,10 @@ async function render(
       const { from, to } = suggestion;
       if (suggestion.problems.length || from === undefined || to === undefined)
         return;
+      const fromQuote =
+        suggestion.matched?.from || (typeof from === "string" ? from : "");
+      const toQuote =
+        suggestion.matched?.to || (typeof to === "string" ? to : "");
       let start: [number, number];
       let end: [number, number];
       if (suggestion.target?.structural) {
@@ -679,6 +898,7 @@ async function render(
             container?.prepend(badge);
           }
         }
+        if (suggestion.operation === "move") return;
         // The sites are already greyed whole; their text still gets matched below.
         const inside = index.nodes.flatMap((node, n) =>
           sites.some((site) => site.contains(node)) ? [n] : [],
@@ -695,18 +915,24 @@ async function render(
         start = [index.offsets[first], index.offsets[first]];
         end = [lastEnd, lastEnd];
         // Paragraphs are not widened to whole blocks, so their unreplaced text stays out of the comparison.
-        const quotedStart = findQuote(index.text, from, start[0]);
+        const quotedStart = fromQuote
+          ? findQuote(index.text, fromQuote, start[0])
+          : undefined;
         const anchored = quotedStart && quotedStart[1] <= lastEnd;
         if (anchored && sites[0].tagName === "P") start = quotedStart;
         const quotedEnd =
-          anchored && sites[sites.length - 1].tagName === "P"
-            ? findQuote(index.text, to, quotedStart[0], quotedStart[1])
+          anchored && toQuote && sites[sites.length - 1].tagName === "P"
+            ? findQuote(index.text, toQuote, quotedStart[0], quotedStart[1])
             : undefined;
         if (quotedEnd && quotedEnd[1] <= lastEnd) end = quotedEnd;
       } else {
-        const foundStart = findQuote(index.text, from, 0);
+        const foundStart = fromQuote
+          ? findQuote(index.text, fromQuote, 0)
+          : undefined;
         const foundEnd =
-          foundStart && findQuote(index.text, to, foundStart[0], foundStart[1]);
+          foundStart && toQuote
+            ? findQuote(index.text, toQuote, foundStart[0], foundStart[1])
+            : undefined;
         if (!foundStart || !foundEnd) return;
         start = foundStart;
         end = foundEnd;
@@ -716,6 +942,7 @@ async function render(
           classes: ["covered", siteClass(suggestion.id)],
           label: suggestion.id,
         });
+        if (suggestion.operation === "move") return;
       }
       const cardIndex = textIndex(cards[i].replacement);
       const cardDecorations: Decoration[] = [];
@@ -762,9 +989,13 @@ async function render(
       decorate(cardIndex, cardDecorations);
     });
     decorate(index, decorations);
-    for (const suggestion of suggestions)
-      if (!suggestion.problems.length && suggestion.from === undefined)
+    for (const suggestion of suggestions) {
+      if (suggestion.problems.length) continue;
+      if (suggestion.operation === "move")
+        moveDestinationMarker(suggestion, nextDocument);
+      else if (suggestion.from === undefined)
         insertMarker(suggestion, nextDocument);
+    }
     suggestions.forEach((suggestion, i) => {
       cards[i].jump.disabled = !nextDocument.getElementsByClassName(
         siteClass(suggestion.id),
@@ -813,8 +1044,24 @@ async function render(
       viewState.commentRevision = newComment.revision;
       setCommentCollapsed(false);
     }
+    updateSplitHandle();
     restoreDocument();
     restoreSuggestions();
+    updateFloatingActions();
+    arrows.setItems(
+      suggestions
+        .filter((s) => !s.problems.length)
+        .map((s) => ({
+          id: s.id,
+          kind:
+            s.operation === "move"
+              ? "move"
+              : s.from !== undefined
+                ? "replace"
+                : "insert",
+        })),
+      chosen,
+    );
     requiredElement("comment-content").scrollTop = newComment
       ? 0
       : commentScroll;

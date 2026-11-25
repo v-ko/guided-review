@@ -24,7 +24,8 @@ test("structural replacements protect fences and approval pairs without reprinti
   // An insertion anchored inside a fence belongs outside it.
   const inserted = accept(source, {
     operation: "insert-block",
-    after: "const x = 1;",
+    anchor: "const x = 1;",
+    place: "after",
     replacement: "Next paragraph.",
   });
   assert.equal(inserted, source.slice(0, -1) + "\n\nNext paragraph.\n");
@@ -89,7 +90,7 @@ test("structural replacements protect fences and approval pairs without reprinti
       after: "bold",
       replacement: "x",
     }).problems.join(),
-    /Legacy literal/,
+    /Legacy proposal/,
   );
 });
 
@@ -102,13 +103,13 @@ test("tool input is validated, reporting every problem", () => {
     },
   );
   assert.deepEqual(
-    checkSuggestion({ replacement: "", from: "x", after: "z", title: "t" })
+    checkSuggestion({ replacement: "", from: "x", anchor: "z", title: "t" })
       .problems,
     [
       "Unknown field title.",
       "replacement must be a non-empty string.",
       "from and to go together.",
-      "Use either from/to or after, not both.",
+      "replace uses from/to, not anchor.",
     ],
   );
   assert.deepEqual(
@@ -125,7 +126,7 @@ test("tool input is validated, reporting every problem", () => {
   );
   assert.deepEqual(
     checkSuggestion({ replacement: "b", kind: "edit" }).problems,
-    ["An edit needs from/to: it rewords existing text."],
+    ["An edit needs replace with from/to."],
   );
   assert.deepEqual(
     checkSuggestion({ replacement: "b", kind: "fix" }).problems,
@@ -136,6 +137,35 @@ test("tool input is validated, reporting every problem", () => {
       .problems,
     ["Unknown field mode.", "Unknown field preview."],
   );
+  // Move rejects replacement and accepts from/to + anchor + place.
+  assert.deepEqual(
+    checkSuggestion({
+      operation: "move",
+      from: "a",
+      to: "b",
+      anchor: "c",
+      place: "before",
+    }),
+    {
+      input: {
+        operation: "move",
+        from: "a",
+        to: "b",
+        anchor: "c",
+        place: "before",
+      },
+      problems: [],
+    },
+  );
+  assert.match(
+    checkSuggestion({
+      operation: "move",
+      from: "a",
+      to: "b",
+      replacement: "nope",
+    }).problems.join(),
+    /move does not take replacement/,
+  );
 });
 
 test("structural insertions keep table rows and list siblings in their containers", () => {
@@ -143,7 +173,8 @@ test("structural insertions keep table rows and list siblings in their container
     "| Name | Meaning |\r\n| --- | --- |\r\n| Queue | Pending |\r\n\r\nEnd.\r\n";
   const row = {
     operation: "insert-table-rows",
-    after: "Name",
+    anchor: "Name",
+    place: "after",
     replacement: "| Store | Saved |",
   };
   const inserted = accept(table, row);
@@ -155,13 +186,36 @@ test("structural insertions keep table rows and list siblings in their container
     startLine: 0,
     endLine: 1,
     structural: true,
+    place: "after",
   });
   assert.equal(
-    accept(inserted, { ...row, after: "Queue" }),
+    accept(inserted, { ...row, anchor: "Queue" }),
     inserted.replace(
       "| Queue | Pending |",
       "| Queue | Pending |\r\n| Store | Saved |",
     ),
+  );
+  // Insert table row before a body row works; before the header row is rejected.
+  assert.equal(
+    accept(table, {
+      operation: "insert-table-rows",
+      anchor: "Queue",
+      place: "before",
+      replacement: "| First | Row |",
+    }),
+    table.replace(
+      "| Queue | Pending |",
+      "| First | Row |\r\n| Queue | Pending |",
+    ),
+  );
+  assert.match(
+    resolve(table, {
+      operation: "insert-table-rows",
+      anchor: "Name",
+      place: "before",
+      replacement: "| First | Row |",
+    }).problems.join(),
+    /before the header row/,
   );
   assert.match(
     resolve(table, {
@@ -171,11 +225,12 @@ test("structural insertions keep table rows and list siblings in their container
     /2 columns/,
   );
 
-  // Insert after the parent and its children, using its markers rather than the payload's.
+  // Insert after/before the parent and its children, using its markers rather than the payload's.
   const list = "Intro.\n\n3) Parent\n   - Child\n4) Next\n\nEnd.\n";
   const siblings = {
     operation: "insert-list-items",
-    after: "Parent",
+    anchor: "Parent",
+    place: "after",
     replacement: "- Added\n- Another",
   };
   assert.equal(
@@ -184,8 +239,17 @@ test("structural insertions keep table rows and list siblings in their container
   );
   assert.equal(
     accept(list, {
+      operation: "insert-list-items",
+      anchor: "Parent",
+      place: "before",
+      replacement: "- Before",
+    }),
+    list.replace("3) Parent", "3) Before\n3) Parent"),
+  );
+  assert.equal(
+    accept(list, {
       ...siblings,
-      after: "Child",
+      anchor: "Child",
       replacement: "1. Nested sibling",
     }),
     list.replace("   - Child", "   - Child\n   - Nested sibling"),
@@ -198,13 +262,13 @@ test("structural insertions keep table rows and list siblings in their container
     /single-line sibling/,
   );
   assert.match(
-    resolve("> - Quoted\n", { ...siblings, after: "Quoted" }).problems.join(),
+    resolve("> - Quoted\n", { ...siblings, anchor: "Quoted" }).problems.join(),
     /outside block quotes/,
   );
   assert.match(
     resolve("- - Inner\n  - Next\n- Outer\n", {
       ...siblings,
-      after: "Inner",
+      anchor: "Inner",
     }).problems.join(),
     /Same-line nested list targets/,
   );
@@ -240,18 +304,27 @@ The final version is on the left, suggestions on the right.`,
     /from not found/,
   );
 
-  // An insertion after a quote becomes its own block; an inline replacement stays inline.
+  // An insertion after/before an anchor becomes its own block; an inline replacement stays inline.
   const inserted = accept("Intro. End.", {
     replacement: "## Middle",
-    after: "Intro.",
+    anchor: "Intro.",
+    place: "after",
   });
   assert.equal(inserted, "Intro.\n\n## Middle\n\nEnd.");
+  assert.equal(
+    accept("Intro.\n\nEnd.", {
+      replacement: "## Preamble",
+      anchor: "",
+      place: "before",
+    }),
+    "## Preamble\n\nIntro.\n\nEnd.",
+  );
   assert.equal(
     accept(inserted, { replacement: "Start.", from: "Intro.", to: "Intro." }),
     "Start.\n\n## Middle\n\nEnd.",
   );
 
-  // Without an anchor the suggestion appends, also to an empty document.
+  // Empty/omitted anchor appends (place: "after") or prepends (place: "before"), also on an empty document.
   assert.equal(accept("", { replacement: "# Notes" }), "# Notes");
   assert.equal(
     accept("Text.\n", { replacement: "- item" }),
@@ -274,7 +347,7 @@ The final version is on the left, suggestions on the right.`,
     accept(list, {
       operation: "insert-list-items",
       replacement: "  - New",
-      after: "Two",
+      anchor: "Two",
     }),
     "|| Buffers\n  - One\n  - Two\n  - New\n  - Three\n\n\nBuffer:\n",
   );
@@ -310,7 +383,7 @@ test("spans take the Markdown markers and inline markup they cover", () => {
     "## Goal\n\n- **Audio** from phone to desktop.\n- Second item.\n",
   );
 
-  // Quotes cross inline markup, and spans take the markup they would cut through.
+  // Anchors can match raw Markdown directly, and spans take inline markup they would cut through.
   const labels = "**ADRs:**\n\n**Tech:** WebRTC, XMPP.\n";
   assert.equal(
     accept(labels, { replacement: "## ADRs", from: "ADRs:", to: "ADRs:" }),
@@ -319,13 +392,13 @@ test("spans take the Markdown markers and inline markup they cover", () => {
   assert.equal(
     accept(labels, {
       replacement: "Tech: *WebRTC*",
-      from: "Tech: WebRTC",
+      from: "**Tech:** WebRTC",
       to: "WebRTC",
     }),
     "**ADRs:**\n\nTech: *WebRTC*, XMPP.\n",
   );
   assert.equal(
-    accept(labels, { replacement: "- One", after: "ADRs:" }),
+    accept(labels, { replacement: "- One", anchor: "ADRs:" }),
     "**ADRs:**\n\n- One\n\n**Tech:** WebRTC, XMPP.\n",
   );
 
@@ -344,7 +417,7 @@ test("spans take the Markdown markers and inline markup they cover", () => {
     accept(diagram, { replacement: "## Graph", from: "a --> b", to: "Next" }),
     "Intro.\n\n## Graph\n",
   );
-  // Replacements inside a fence take the whole example; insertions go after it.
+  // Replacements inside a fence take the whole example; insertions go before/after it.
   assert.equal(
     accept(diagram, {
       replacement: "```mermaid\nflowchart LR\n  a --> c\n```",
@@ -354,12 +427,20 @@ test("spans take the Markdown markers and inline markup they cover", () => {
     "Intro.\n\n```mermaid\nflowchart LR\n  a --> c\n```\n\n## Next\n",
   );
   assert.equal(
-    accept(diagram, { replacement: "- Note", after: "flowchart LR" }),
+    accept(diagram, { replacement: "- Note", anchor: "flowchart LR" }),
     "Intro.\n\n```mermaid\nflowchart LR\n  a --> b\n```\n\n- Note\n\n## Next\n",
+  );
+  assert.equal(
+    accept(diagram, {
+      replacement: "- Before diagram",
+      anchor: "flowchart LR",
+      place: "before",
+    }),
+    "Intro.\n\n- Before diagram\n\n```mermaid\nflowchart LR\n  a --> b\n```\n\n## Next\n",
   );
 });
 
-test("quotes must be unambiguous and the span covers the whole from quote", () => {
+test("anchors must be unambiguous and the span covers the whole from anchor", () => {
   const text = "One. Two. Three. Four. One.";
   const covered = (suggestion) => {
     const { span } = resolve(text, { replacement: "x", ...suggestion });
@@ -374,34 +455,40 @@ test("quotes must be unambiguous and the span covers the whole from quote", () =
     /from occurs 2 times/,
   );
   assert.match(
-    resolve(text, { after: "One." }).problems.join(),
-    /after occurs 2 times/,
+    resolve(text, { anchor: "One." }).problems.join(),
+    /anchor occurs 2 times/,
   );
   assert.match(
-    resolve(text, { after: "Five." }).problems.join(),
-    /after not found/,
+    resolve(text, { anchor: "Five." }).problems.join(),
+    /anchor not found/,
   );
   assert.equal(covered({ from: "Two.", to: "Two." }), "Two.");
   assert.equal(covered({ from: "Three. Four.", to: "Three." }), undefined);
 });
 
-test("the page finds every quote the host resolves, in rendered text", async () => {
+test("the page finds every matched snippet the host resolves, in rendered text", async () => {
   const { findQuote } = await import("../out/media/match.mjs");
   const source =
-    "Intro with **bold words** and `code`.\n\n```\nFiles: `src/a.ts` (now in section 3), `b.json`.\n```\n";
+    "## Overview\n\nIntro with **bold words** and `code`.\n\n```\nFiles: `src/a.ts` (now in section 3), `b.json`.\n```\n";
   const { html } = await renderMarkdown(
     source,
     { documentPath: "/tmp/x.md", allowed: async () => false },
     false,
   );
-  // The page indexes rendered text; code blocks keep their backticks.
+  // The page indexes rendered text; host extracts matched plain-text snippets even for Markdown anchors.
   const rendered = html.replace(/<[^>]+>/g, "").replace(/&#96;/g, "`");
-  for (const quote of [
-    "with bold words and code.",
-    "Files: src/a.ts (now in section 3), b.json.",
+  for (const anchor of [
+    "## Overview",
+    "with **bold words** and `code`.",
+    { regex: "with \\*\\*bold\\s+words\\*\\*" },
+    "Files: `src/a.ts` (now in section 3), `b.json`.",
   ]) {
-    assert.ok(resolve(source, { after: quote }).span, quote);
-    assert.ok(findQuote(rendered, quote, 0), quote);
+    const res = resolve(source, { anchor, replacement: "Note." });
+    assert.ok(res.span, JSON.stringify(anchor));
+    assert.ok(
+      findQuote(rendered, res.span.matched.anchor, 0),
+      JSON.stringify(anchor),
+    );
   }
 });
 
@@ -497,54 +584,35 @@ graph TD; A-->B
   assert.match(html, /<pre class="mermaid-source">graph TD; A--&gt;B\n<\/pre>/);
 });
 
-test("anchors reject Markdown syntax outside fences, edits keep block markers, and list spans/appends stay tight", () => {
-  // 1. Anchors containing Markdown syntax are rejected outside fences.
+test("Markdown and regex anchors work, edits keep block markers, list appends stay tight, and move relocates blocks", () => {
+  // 1. Anchors containing Markdown syntax and safe regexes resolve cleanly.
   const mdDoc =
     '- **Problem**: the full message.\n**Diagnostic**: "Run diagnostic" and the full problem list.\n\n' +
     "- Pamet: `HistoryAddon` with the engine and the `update` route.\n\n" +
     "Prose with snake_case and well-formed words.\n";
-  assert.match(
-    resolve(mdDoc, {
+  assert.equal(
+    accept(mdDoc, {
       operation: "replace",
       kind: "layout",
       from: '**Diagnostic**: "Run diagnostic"',
       to: "and the full problem list.",
       replacement: "Updated.",
-    }).problems.join(),
-    /plain text without Markdown syntax/,
+    }),
+    "- **Problem**: the full message.\nUpdated.\n\n" +
+      "- Pamet: `HistoryAddon` with the engine and the `update` route.\n\n" +
+      "Prose with snake_case and well-formed words.\n",
   );
-  assert.match(
-    resolve(mdDoc, {
+  assert.equal(
+    accept(mdDoc, {
       operation: "replace",
       kind: "edit",
-      from: "- Pamet: `HistoryAddon` with the engine and the `update` route.",
-      to: "- Pamet: `HistoryAddon` with the engine and the `update` route.",
-      replacement: "Updated.",
-    }).problems.join(),
-    /plain text without Markdown syntax/,
-  );
-  // Plain-text quotes with literal underscores/globs still resolve cleanly; nested block markers do not.
-  const edgeDoc =
-    "Call `foo__bar` and match `src/**/*.ts` files.\n\n> - Nested item\n";
-  assert.deepEqual(
-    resolve(edgeDoc, {
-      operation: "replace",
-      kind: "edit",
-      from: "Call foo__bar and match src/**/*.ts files.",
-      to: "src/**/*.ts files.",
-      replacement: "Updated.",
-    }).problems,
-    [],
-  );
-  assert.match(
-    resolve(edgeDoc, {
-      operation: "replace",
-      kind: "edit",
-      from: "- Nested item",
-      to: "- Nested item",
-      replacement: "Updated.",
-    }).problems.join(),
-    /plain text without Markdown syntax/,
+      from: { regex: "`HistoryAddon`" },
+      to: { regex: "`update` route\\." },
+      replacement: "`HistoryEngine` with the `patch` route.",
+    }),
+    '- **Problem**: the full message.\n**Diagnostic**: "Run diagnostic" and the full problem list.\n\n' +
+      "- Pamet: `HistoryEngine` with the `patch` route.\n\n" +
+      "Prose with snake_case and well-formed words.\n",
   );
 
   // 2. Single-line edits preserve block markers unless the replacement supplies one.
@@ -599,7 +667,6 @@ test("anchors reject Markdown syntax outside fences, edits keep block markers, a
     appended,
     "It can be corrupted though in some cases, e.g.:\n\n- A lost append\n- A duplicate append\n- A parity bug\n- A migration bug\n",
   );
-  // Trailing blank lines, trailing spaces, or a fenced code block inside a tight list still join tightly.
   assert.equal(
     accept("- Item 1\n- Item 2\n\n", {
       operation: "insert-block",
@@ -610,9 +677,43 @@ test("anchors reject Markdown syntax outside fences, edits keep block markers, a
   assert.equal(
     accept("- Item 1\n  ```js\n  a\n\n  b\n  ```\n- Item 2\n\n\nNext.\n", {
       operation: "insert-block",
-      after: "Item 2",
+      anchor: "Item 2",
       replacement: "- Item 3",
     }),
     "- Item 1\n  ```js\n  a\n\n  b\n  ```\n- Item 2\n- Item 3\n\n\nNext.\n",
+  );
+
+  // 5. Move relocates blocks up, down, to start/end, and refuses moving a block into itself.
+  const sections =
+    "## First\n\nOne.\n\n## Second\n\nTwo.\n\n## Third\n\nThree.\n";
+  assert.equal(
+    accept(sections, {
+      operation: "move",
+      from: "## Third",
+      to: "Three.",
+      anchor: "## First",
+      place: "before",
+    }),
+    "## Third\n\nThree.\n\n## First\n\nOne.\n\n## Second\n\nTwo.\n",
+  );
+  assert.equal(
+    accept(sections, {
+      operation: "move",
+      from: "## First",
+      to: "One.",
+      anchor: "",
+      place: "after",
+    }),
+    "## Second\n\nTwo.\n\n## Third\n\nThree.\n\n## First\n\nOne.\n",
+  );
+  assert.match(
+    resolve(sections, {
+      operation: "move",
+      from: "## Second",
+      to: "Two.",
+      anchor: "Two.",
+      place: "after",
+    }).problems.join(),
+    /relative to itself/,
   );
 });

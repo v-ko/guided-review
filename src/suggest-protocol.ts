@@ -1,19 +1,40 @@
+export type AnchorSpec = string | { regex: string };
+export type PlaceSpec = "before" | "after";
+
+export interface TargetLocationView {
+  startLine: number;
+  endLine: number;
+  structural?: boolean;
+  place?: PlaceSpec;
+  boundary?: "start" | "end";
+}
+
 export interface SuggestionView {
   id: string;
-  /** Anchor quotes in the document text; none means append at the end. */
-  from?: string;
-  to?: string;
-  after?: string;
+  /** Anchor expressions in the document text (string or safe regex); empty anchor targets start/end. */
+  from?: AnchorSpec;
+  to?: AnchorSpec;
+  anchor?: AnchorSpec;
+  place?: PlaceSpec;
   /** layout is shown by matching kept text, edit as a word diff. */
   kind: "layout" | "edit";
   operation?:
-    "replace" | "insert-block" | "insert-list-items" | "insert-table-rows";
-  target?: { startLine: number; endLine: number; structural?: boolean };
+    | "replace"
+    | "insert-block"
+    | "insert-list-items"
+    | "insert-table-rows"
+    | "move";
+  target?: TargetLocationView;
+  destination?: TargetLocationView;
+  matched?: { from?: string; to?: string; anchor?: string };
   html: string;
   problems: string[];
 }
 
-export type SuggestionSummary = Omit<SuggestionView, "html" | "target">;
+export type SuggestionSummary = Omit<
+  SuggestionView,
+  "html" | "target" | "destination" | "matched"
+>;
 
 export interface RenderMessage {
   type: "render";

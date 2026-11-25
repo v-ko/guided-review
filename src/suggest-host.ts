@@ -731,7 +731,11 @@ export function registerSuggestHost(
         VIEW,
         title,
         stale[0]?.group.viewColumn ?? vscode.ViewColumn.Active,
-        { ...options, retainContextWhenHidden: true },
+        {
+          ...options,
+          retainContextWhenHidden: true,
+          enableFindWidget: true,
+        },
       );
     if (stale.length) void vscode.window.tabGroups.close(stale);
     panel.title = title;
@@ -1234,10 +1238,39 @@ export function registerSuggestHost(
     [
       "addSuggestions",
       "Adding suggestions",
-      async (input: SessionInput & { suggestions?: unknown }) => {
+      async (
+        input: SessionInput & { suggestions?: unknown; index?: unknown },
+      ) => {
         if (!Array.isArray(input.suggestions))
           throw new Error("suggestions must be an array.");
-        return (await named(input)).session.add(input.suggestions);
+        const index = input.index === undefined ? 0 : input.index;
+        if (
+          typeof index !== "number" ||
+          !Number.isSafeInteger(index) ||
+          index < 0
+        )
+          throw new Error("index must be a non-negative integer.");
+        return (await named(input)).session.add(input.suggestions, index);
+      },
+    ],
+    [
+      "moveSuggestions",
+      "Moving suggestions",
+      async (input: SessionInput & { ids?: unknown; index?: unknown }) => {
+        const ids = input.ids;
+        if (
+          !Array.isArray(ids) ||
+          !ids.length ||
+          !ids.every((id) => typeof id === "string" && id.length > 0)
+        )
+          throw new Error("ids must be a non-empty array of strings.");
+        if (
+          typeof input.index !== "number" ||
+          !Number.isSafeInteger(input.index) ||
+          input.index < 0
+        )
+          throw new Error("index must be a non-negative integer.");
+        return (await named(input)).session.move(ids, input.index);
       },
     ],
     [

@@ -71,6 +71,31 @@ function run(embed: HTMLElement, view: HTMLElement): void {
         target.open();
         target.write(source);
         target.close();
+        // Forward unhandled VS Code shortcuts from inside the embedded iframe to the webview window.
+        frame.contentWindow?.addEventListener("keydown", (event) => {
+          if (event.defaultPrevented) return;
+          if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !/^F\d+$/.test(event.key)
+          )
+            return;
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: event.key,
+              code: event.code,
+              keyCode: event.keyCode,
+              ctrlKey: event.ctrlKey,
+              shiftKey: event.shiftKey,
+              altKey: event.altKey,
+              metaKey: event.metaKey,
+              repeat: event.repeat,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
       });
     });
     const id = new URLSearchParams(location.search).get("id") ?? "";

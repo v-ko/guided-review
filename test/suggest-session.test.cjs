@@ -124,23 +124,23 @@ test("structural rows survive reload and render safely; legacy source edits stay
   const rejected = await session.add([
     {
       replacement: "ordinary paragraph",
-      after: "Session",
+      anchor: "Session",
       operation: "insert-table-rows",
     },
     {
       replacement: "| a | b |\n| c |",
-      after: "Session",
+      anchor: "Session",
       operation: "insert-table-rows",
     },
     {
       replacement: "| a | b |\n| --- | --- |",
-      after: "Session",
+      anchor: "Session",
       operation: "insert-table-rows",
     },
     {
       replacement: "| a | b |\r| --- | --- |\r| c | d | HIDDEN |",
       operation: "insert-table-rows",
-      after: "Session",
+      anchor: "Session",
     },
   ]);
   assert.equal(rejected.rejected.length, 4);
@@ -152,7 +152,7 @@ test("structural rows survive reload and render safely; legacy source edits stay
   assert.deepEqual(await session.list(), []);
   assert.deepEqual(
     await session.add([
-      { operation: "insert-table-rows", after: "Session", replacement },
+      { operation: "insert-table-rows", anchor: "Session", replacement },
     ]),
     { added: ["s1"], rejected: [] },
   );
@@ -209,12 +209,12 @@ test("structural rows survive reload and render safely; legacy source edits stay
   t.after(() => legacy.close());
   await legacy.start();
   const [old] = await legacy.list({ includeContent: true });
-  assert.match(old.problems.join(), /Legacy literal/);
+  assert.match(old.problems.join(), /Legacy proposal/);
   assert.match(old.replacement, /Old/);
   const before = await legacy.readDocument();
   assert.match(
     await legacy.accept("s2", (await legacy.view()).fingerprint),
-    /Legacy literal/,
+    /Legacy proposal/,
   );
   assert.equal(await legacy.readDocument(), before);
   await legacy.remove(["s2"]);
@@ -308,12 +308,15 @@ test("reader requests can be answered with comments or suggestions without chang
   const waiting = session.wait("comment", 30_000);
   await session.request(request);
   assert.deepEqual(await waiting, [
+    { type: "suggestion.accepted", id: "s1" },
     {
-      type: "request",
+      type: "suggestion.declined",
+      suggestion: { id: "s2", replacement: "Keep this suggestion." },
+    },
+    {
+      type: "reader.request",
       text: "Why?",
       selection: { text: "Notes.", source: "document" },
-      accepted: ["s1"],
-      declined: [{ id: "s2", replacement: "Keep this suggestion." }],
     },
   ]);
   const document = await session.readDocument();
@@ -372,12 +375,12 @@ test("accepts and declines ride on the reader's request, which wakes a pending w
   await fs.writeFile(session.documentPath, "Intro. First, second and third.\n");
   assert.deepEqual(await session.wait(1, 10), []);
 
-  // Valid suggestions are stored newest first; a broken quote is rejected.
+  // Valid suggestions are stored newest first; a broken anchor is rejected.
   assert.deepEqual(
-    await session.add([{ replacement: "# Notes", after: "Missing." }]),
+    await session.add([{ replacement: "# Notes", anchor: "Missing." }]),
     {
       added: [],
-      rejected: [{ index: 0, problems: ['after not found: "Missing."'] }],
+      rejected: [{ index: 0, problems: ['anchor not found: "Missing."'] }],
     },
   );
   assert.deepEqual(await session.add([{ replacement: "End." }]), {
@@ -386,7 +389,7 @@ test("accepts and declines ride on the reader's request, which wakes a pending w
   });
   await session.add([
     { replacement: "- First\n- second\n- third", from: "First", to: "third." },
-    { replacement: "## Intro", after: "Intro." },
+    { replacement: "## Intro", anchor: "Intro." },
   ]);
   assert.deepEqual(
     (await session.list()).map((s) => s.id),
@@ -434,14 +437,20 @@ test("accepts and declines ride on the reader's request, which wakes a pending w
     undefined,
   );
   assert.deepEqual(await pending, [
+    { type: "suggestion.accepted", id: "s2" },
     {
-      type: "request",
+      type: "suggestion.declined",
+      suggestion: { id: "s1", replacement: "End." },
+    },
+    {
+      type: "blocks.outdated",
+      blocks: [{ id: "parse", file: "src/cli.ts", problems: ["No match."] }],
+    },
+    {
+      type: "reader.request",
       text: "Split this",
       selection: { text: "second", source: "document" },
       selected: "s2",
-      accepted: ["s2"],
-      declined: [{ id: "s1", replacement: "End." }],
-      outdated: [{ id: "parse", file: "src/cli.ts", problems: ["No match."] }],
     },
   ]);
   outdated.length = 0;
@@ -464,7 +473,7 @@ test("accepts and declines ride on the reader's request, which wakes a pending w
 
   // Once delivered, a request cannot be withdrawn; a cancelled wait does not consume the next one.
   await session.request({ type: "request", id: "r5" });
-  assert.deepEqual(await session.wait(5, 10), [{ type: "request" }]);
+  assert.deepEqual(await session.wait(5, 10), [{ type: "reader.request" }]);
   assert.match(await session.withdraw("r5"), /already picked up/);
   const cancelled = session.wait(6, 30_000);
   session.cancel(6);
@@ -558,4 +567,118 @@ test("safe links render as anchors, unsafe schemes stay inert, and openLink deco
     }),
     { type: "malformed", call: 10 },
   );
+});
+
+test("runtime anchor tracking shifts across edits, emits ambiguity/breakage events, and supports ordering + move", async (t) => {
+  const dir = await fs.mkdtemp(
+    path.join(os.tmpdir(), "guided-review-tracking-"),
+  );
+  const documents = {
+    render: async (markdown) => markdown,
+    outdated: async () => [],
+    unsaved: () => false,
+  };
+  const session = new Session(dir, documents);
+  t.after(async () => {
+    session.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  await session.start();
+  await fs.writeFile(
+    session.documentPath,
+    "# Title\n\nAlpha section.\n\nTarget block.\n\nOmega section.\n",
+  );
+
+  // Add at specific indices and reorder with move().
+  await session.add([
+    {
+      operation: "insert-block",
+      anchor: "Alpha section.",
+      place: "after",
+      replacement: "Target block.",
+    },
+    {
+      operation: "insert-block",
+      anchor: "Target block.",
+      place: "after",
+      replacement: "After original target.",
+    },
+  ]);
+  await session.add(
+    [
+      {
+        operation: "move",
+        from: "Omega section.",
+        to: "Omega section.",
+        anchor: "# Title",
+        place: "after",
+      },
+    ],
+    1,
+  );
+  assert.deepEqual(
+    (await session.list()).map((s) => s.id),
+    ["s1", "s3", "s2"],
+  );
+  assert.deepEqual(await session.move(["s2"], 0), {
+    order: ["s2", "s1", "s3"],
+  });
+  assert.deepEqual(await session.move(["s1", "s3"], 0), {
+    order: ["s1", "s3", "s2"],
+  });
+
+  // Accepting s1 inserts a duplicate "Target block." before the original one.
+  // s2's tracked position shifts cleanly and remains appliable, while anchor.ambiguous is buffered.
+  const v1 = await session.view();
+  assert.equal(
+    v1.suggestions.find((s) => s.id === "s3").destination.place,
+    "after",
+  );
+  assert.equal(await session.accept("s1", v1.fingerprint), undefined);
+  assert.deepEqual((await session.list({ ids: ["s2"] }))[0].problems, []);
+
+  // Flush the session event stream on Send: both accepted and anchor.ambiguous arrive.
+  await session.request({
+    type: "request",
+    id: "req-1",
+    text: "Check ambiguity",
+  });
+  const events1 = await session.wait("w1", 100);
+  assert.deepEqual(events1, [
+    { type: "suggestion.accepted", id: "s1" },
+    { type: "anchor.ambiguous", id: "s2", field: "anchor", matches: 2 },
+    { type: "reader.request", text: "Check ambiguity" },
+  ]);
+
+  // s2 still applies at the ORIGINAL "Target block." (the second occurrence), not the newly inserted one.
+  const v2 = await session.view();
+  assert.equal(await session.accept("s2", v2.fingerprint), undefined);
+  const afterS2 = await session.readDocument();
+  const secondTarget = afterS2.lastIndexOf("Target block.");
+  assert.ok(afterS2.indexOf("After original target.") > secondTarget);
+
+  // Move suggestion s3 relocates "Omega section." right after "# Title".
+  const v3 = await session.view();
+  assert.equal(await session.accept("s3", v3.fingerprint), undefined);
+  const afterMove = await session.readDocument();
+  assert.ok(
+    afterMove.indexOf("Omega section.") < afterMove.indexOf("Alpha section."),
+  );
+
+  // An external edit overlapping a pending suggestion breaks it and emits anchor.broken on Send.
+  await session.add([
+    {
+      operation: "replace",
+      from: "Alpha section.",
+      to: "Alpha section.",
+      replacement: "Updated alpha.",
+    },
+  ]);
+  await fs.writeFile(
+    session.documentPath,
+    afterMove.replace("Alpha section.", "Completely rewritten."),
+  );
+  await session.request({ type: "request", id: "req-2" });
+  const events2 = await session.wait("w2", 100);
+  assert.ok(events2.some((e) => e.type === "anchor.broken" && e.id === "s4"));
 });

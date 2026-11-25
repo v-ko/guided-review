@@ -85,6 +85,7 @@ body {
   }
 }
 main {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -92,6 +93,59 @@ main {
       0,
       1fr
     );
+}
+#overlay-arrows {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 10;
+  overflow: visible;
+}
+#overlay-arrows .arrow-connector,
+#overlay-arrows .arrow-move {
+  fill: none;
+  stroke-linecap: round;
+  transition:
+    opacity 120ms ease,
+    stroke-width 120ms ease;
+}
+#overlay-arrows .arrow-connector {
+  stroke-width: 1.25;
+  opacity: 0.28;
+}
+#overlay-arrows .arrow-connector.clipped {
+  stroke-dasharray: 4 3;
+  opacity: 0.24;
+}
+#overlay-arrows .arrow-connector.replace {
+  stroke: var(--vscode-focusBorder);
+}
+#overlay-arrows .arrow-connector.insert {
+  stroke: var(--hue-1);
+}
+#overlay-arrows .arrow-connector.move {
+  stroke: var(--hue-3);
+}
+#overlay-arrows .arrow-move {
+  stroke: var(--hue-3);
+  stroke-width: 1.5;
+  opacity: 0.35;
+}
+#overlay-arrows .arrow-connector.active,
+#overlay-arrows .arrow-move.active {
+  opacity: 0.85;
+  stroke-width: 2;
+}
+#overlay-arrows .arrow-head.replace {
+  fill: var(--vscode-focusBorder);
+}
+#overlay-arrows .arrow-head.insert {
+  fill: var(--hue-1);
+}
+#overlay-arrows .arrow-head.move {
+  fill: var(--hue-3);
 }
 #document {
   overflow-anchor: none;
@@ -140,6 +194,28 @@ main {
 .divider:hover,
 .divider.dragging,
 .divider:focus-visible {
+  background: var(--vscode-focusBorder);
+}
+.split-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--vscode-editorWidget-background);
+  border: 2px solid var(--vscode-panel-border);
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+  z-index: 12;
+}
+.split-handle[hidden] {
+  display: none;
+}
+.split-handle:hover,
+.split-handle.dragging,
+.split-handle:focus-visible {
+  border-color: var(--vscode-focusBorder);
   background: var(--vscode-focusBorder);
 }
 #comment-panel {
@@ -221,6 +297,7 @@ button.anchor:disabled {
 }
 .badge,
 .insertion::before,
+.move-dest::before,
 .anchor-block[data-label]::before,
 mark[data-label]::before {
   padding: 0 6px;
@@ -241,6 +318,15 @@ mark[data-label]::before,
   vertical-align: 2px;
   background: var(--hue-1);
 }
+.move-dest::before {
+  content: "\2192" attr(data-label);
+  margin: 0 4px;
+  vertical-align: 2px;
+  background: var(--hue-3);
+}
+.card.move .badge {
+  background: var(--hue-3);
+}
 span.badge[data-label]::before {
   content: attr(data-label);
 }
@@ -252,6 +338,18 @@ span.badge[data-label]::before {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+}
+.card > .actions.floating {
+  position: sticky;
+  bottom: 10px;
+  z-index: 2;
+  pointer-events: none;
+}
+.card > .actions.floating button {
+  pointer-events: auto;
+}
+.card > .actions.floating button.secondary {
+  background: var(--vscode-editor-background);
 }
 .ok {
   margin: 30vh 0 0;

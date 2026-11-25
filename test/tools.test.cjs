@@ -38,6 +38,7 @@ test("bundled skill and native tools are declared, trusted-only and documented b
       "guidedReview_openSession",
       "guidedReview_waitForFeedback",
       "guidedReview_addSuggestions",
+      "guidedReview_moveSuggestions",
       "guidedReview_removeSuggestions",
       "guidedReview_listSuggestions",
       "guidedReview_addComment",

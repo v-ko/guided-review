@@ -77,7 +77,7 @@
       {
         "name": "guidedReview_waitForFeedback",
         "displayName": "Wait for suggestion session feedback",
-        "modelDescription": "Wait until the reader sends a request in the suggestion session, or the timeout ends. Choose whether to answer with guidedReview_addComment or offer suggestions based on the reader's text and context. Requests report accepted and declined suggestions and outdated code blocks. Returns events, current suggestions and document path. Suggestions are compact by default; includeContent=true includes their exact replacement Markdown. After responding, wait for feedback; on timeout, wait again without advancing.",
+        "modelDescription": "Wait until the reader sends feedback in the suggestion session, or the timeout ends. On Send, flushes the session event stream (suggestion.accepted, suggestion.declined, anchor.ambiguous, anchor.broken, blocks.outdated, reader.request). Choose whether to answer with guidedReview_addComment or offer suggestions based on the reader's text and context. Returns events, current suggestions and document path. Suggestions are compact by default; includeContent=true includes their exact replacement Markdown. After responding, wait for feedback; on timeout, wait again without advancing.",
         "userDescription": "Wait for a request from the suggestion session.",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "guidedReviewWait",
@@ -108,7 +108,7 @@
       {
         "name": "guidedReview_addSuggestions",
         "displayName": "Add suggestions",
-        "modelDescription": "Add suggestions to a suggestion session; they appear on top in the given order. Follow the user's task and present at most 2-3 bullet points at a time, then wait for feedback. Each replaces the span from..to, inserts after a quote, or appends to the end without an anchor. All document changes go through suggestions; only the reader accepts them. Returns the new ids and the rejected items with their problems.",
+        "modelDescription": "Add suggestions to a suggestion session at an optional 0-based index (default 0 / top), keeping their order. Follow the user's task and present at most 2-3 bullet points at a time, then wait for feedback. Anchors match literal Markdown text or a safe regex ({ regex }). Empty anchor targets the document start (place: 'before') or end (place: 'after'). Operations: replace (from/to + replacement), insert-block / insert-list-items / insert-table-rows (anchor + place + replacement), or move (from/to + anchor + place, no replacement). All document changes go through suggestions; only the reader accepts them. Returns the new ids and the rejected items with their problems.",
         "userDescription": "Show suggestions in the suggestion session.",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "guidedReviewAdd",
@@ -121,6 +121,11 @@
               "type": "string",
               "description": "Name of the suggestion session."
             },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "0-based position in the suggestion list where the new suggestions are inserted. Defaults to 0 (top)."
+            },
             "suggestions": {
               "type": "array",
               "items": {
@@ -128,7 +133,7 @@
                 "properties": {
                   "replacement": {
                     "type": "string",
-                    "description": "Replacement Markdown. Supply whole fences for examples/diagrams, list items for insert-list-items, or headerless pipe-table rows for insert-table-rows. The operation supplies surrounding spacing."
+                    "description": "Replacement Markdown (required for replace and insert-* operations; omitted for move). Supply whole fences for examples/diagrams, list items for insert-list-items, or headerless pipe-table rows for insert-table-rows."
                   },
                   "operation": {
                     "type": "string",
@@ -136,9 +141,10 @@
                       "replace",
                       "insert-block",
                       "insert-list-items",
-                      "insert-table-rows"
+                      "insert-table-rows",
+                      "move"
                     ],
-                    "description": "Explicit structural edit. replace uses from/to and keeps fences, recorded approvals and tables whole. insert-block inserts outside the quoted container. insert-list-items adds single-line siblings after a whole item, preserving its marker style; existing numbers are not renumbered. insert-table-rows adds equal-width headerless rows after a body row or the header delimiter. Missing/ambiguous anchors and unsupported structures are errors. If omitted, from/to means replace; otherwise insert-block."
+                    "description": "Explicit structural edit. replace uses from/to and keeps fences, recorded approvals and tables whole. insert-block inserts before/after the anchored container (or document start/end if anchor is empty). insert-list-items adds single-line siblings before/after a list item. insert-table-rows adds equal-width headerless rows before/after a table row. move relocates from/to to anchor+place. If omitted, from/to means replace; otherwise insert-block."
                   },
                   "kind": {
                     "type": "string",
@@ -146,24 +152,77 @@
                       "layout",
                       "edit"
                     ],
-                    "description": "layout (default) restructures without rewording; edit changes wording and needs from/to."
+                    "description": "layout (default) restructures without rewording; edit changes wording and needs replace with from/to."
                   },
                   "from": {
-                    "type": "string",
-                    "description": "Unique plain-text quote where replace starts. Markdown inline syntax can be omitted."
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "regex": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "regex"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Unique literal Markdown text or safe regex ({ regex }) where replace or move starts."
                   },
                   "to": {
-                    "type": "string",
-                    "description": "Plain-text quote where replace ends, inclusive. Use an unambiguous end quote."
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "regex": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "regex"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Unambiguous literal Markdown text or safe regex ({ regex }) where replace or move ends, inclusive."
                   },
-                  "after": {
+                  "anchor": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "regex": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "regex"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "Unique literal Markdown text or safe regex ({ regex }) identifying the insertion or move destination. Empty string or omitted targets the document start (place: 'before') or end (place: 'after'). Required non-empty for insert-list-items and insert-table-rows."
+                  },
+                  "place": {
                     "type": "string",
-                    "description": "Unique plain-text quote identifying the insertion target. Required for list/table insertion. For insert-block, omit to append. Do not supply separator newlines."
+                    "enum": [
+                      "before",
+                      "after"
+                    ],
+                    "description": "Whether to insert or move before or after the anchor (default: 'after'). With an empty anchor, 'before' targets document start and 'after' targets document end."
                   }
                 },
-                "required": [
-                  "replacement"
-                ],
                 "additionalProperties": false
               }
             }
@@ -171,6 +230,45 @@
           "required": [
             "session",
             "suggestions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "guidedReview_moveSuggestions",
+        "displayName": "Move suggestions",
+        "modelDescription": "Reorder suggestions in a suggestion session by moving the specified ids (in the given order) to a 0-based target index. Returns the new ordered list of suggestion ids.",
+        "userDescription": "Reorder suggestions in the suggestion session.",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "guidedReviewMove",
+        "icon": "$(arrow-swap)",
+        "when": "isWorkspaceTrusted",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string",
+              "description": "Name of the suggestion session."
+            },
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Suggestion ids to move, in the order they should appear."
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "0-based target index in the remaining list."
+            }
+          },
+          "required": [
+            "session",
+            "ids",
+            "index"
           ],
           "additionalProperties": false
         }

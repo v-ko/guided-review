@@ -217,7 +217,8 @@ test("TextMate recovers from a cold timeout and keeps approved excerpts colored 
     assert.match(frozen, /color:#987654/i);
     // An insertion after the JSON belongs after its approval record, as its marker shows.
     const insertion = {
-      after: JSON.stringify(ref),
+      anchor: JSON.stringify(ref),
+      place: "after",
       replacement: "Next section.",
     };
     const { span, problems } = resolve(approved, insertion);
