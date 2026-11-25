@@ -345,7 +345,7 @@
     "commands": [
       {
         "command": "layoutSuggest.openExistingSession",
-        "title": "Open Existing Session",
+        "title": "Open Existing Suggestion Session",
         "category": "Guided Review",
         "enablement": "isWorkspaceTrusted"
       },

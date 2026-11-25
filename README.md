@@ -21,7 +21,7 @@ code --install-extension dist/guided-review-0.X.0.vsix --force
 ## Usage
 For any markdown documemt use the action from the command palette **Guided Review: Open in Suggestion Mode**.
 
-**Guided Review: Open Existing Session** reopens a saved session.
+**Guided Review: Open Existing Suggestion Session** reopens a saved session.
 
 Or tell the bot to generate a guided review for the unstaged code. Either by connecting to the document session (preferably) or by producing it at once.
 
