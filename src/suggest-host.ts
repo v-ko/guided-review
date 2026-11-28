@@ -39,6 +39,11 @@ import {
   type NavigateMessage,
   type SuggestHostMessage,
 } from "./suggest-protocol.js";
+import {
+  McpHttpServer,
+  type McpCancellationToken,
+  type McpToolHandler,
+} from "./mcp.js";
 
 interface Entry {
   session: Session;
@@ -1172,7 +1177,7 @@ export function registerSuggestHost(
   const tools: [
     string,
     string,
-    (input: never, token: vscode.CancellationToken) => Promise<unknown>,
+    (input: never, token: McpCancellationToken) => Promise<unknown>,
   ][] = [
     [
       "listSessions",
@@ -1332,6 +1337,109 @@ export function registerSuggestHost(
       }),
     );
 
+  let mcpServer: McpHttpServer | undefined;
+  let mcpPort = 0;
+  let mcpDisposed = false;
+  let mcpSync: Promise<void> = Promise.resolve();
+
+  function configuredMcpPort(): number {
+    const value = vscode.workspace
+      .getConfiguration("guidedCodeReview")
+      .get<number>("mcpPort", 0);
+    return typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value <= 65535
+      ? value
+      : 0;
+  }
+
+  async function loadMcpTools(): Promise<{
+    version: string;
+    handlers: McpToolHandler[];
+  }> {
+    const manifestPath = vscode.Uri.joinPath(
+      context.extensionUri,
+      "package.json",
+    ).fsPath;
+    const pkg = JSON.parse(await fs.readFile(manifestPath, "utf8")) as {
+      version?: string;
+      contributes?: {
+        languageModelTools?: {
+          name: string;
+          modelDescription?: string;
+          inputSchema?: Record<string, unknown>;
+        }[];
+      };
+    };
+    const specs = new Map(
+      (pkg.contributes?.languageModelTools ?? []).map((spec) => [
+        spec.name,
+        spec,
+      ]),
+    );
+    const handlers: McpToolHandler[] = tools.map(([name, message, invoke]) => {
+      const fullName = `guidedReview_${name}`;
+      const spec = specs.get(fullName);
+      return {
+        name: fullName,
+        description: spec?.modelDescription ?? message,
+        inputSchema: spec?.inputSchema ?? {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+        invoke: (input, token) => invoke(input as never, token),
+      };
+    });
+    return { version: pkg.version ?? "0.0.0", handlers };
+  }
+
+  function syncMcp(): Promise<void> {
+    const task = mcpSync
+      .catch(() => {})
+      .then(async () => {
+        const desired =
+          !mcpDisposed && vscode.workspace.isTrusted ? configuredMcpPort() : 0;
+        if (desired === mcpPort && (desired === 0 || mcpServer)) return;
+        if (mcpServer) {
+          const previous = mcpServer;
+          mcpServer = undefined;
+          mcpPort = 0;
+          await previous.close();
+        }
+        if (desired === 0 || mcpDisposed) return;
+        try {
+          const { version, handlers } = await loadMcpTools();
+          if (mcpDisposed) return;
+          const server = new McpHttpServer({
+            port: desired,
+            version,
+            instructions:
+              "Guided Review suggestion sessions for Markdown docs and live code diffs. Read skills/guided-review/SKILL.md before making suggestions. All document edits go through suggestions; wait for reader feedback with guidedReview_waitForFeedback.",
+            isTrusted: () => vscode.workspace.isTrusted,
+            tools: handlers,
+          });
+          await server.start();
+          if (mcpDisposed) {
+            await server.close();
+            return;
+          }
+          mcpServer = server;
+          mcpPort = desired;
+        } catch (error) {
+          console.warn(
+            `Guided Review MCP server failed to listen on 127.0.0.1:${desired}:`,
+            error,
+          );
+        }
+      });
+    mcpSync = task;
+    return task;
+  }
+
+  void syncMcp();
+
   function rehighlight(): void {
     syntax.invalidate();
     for (const entry of entries.values()) entry.session.refresh();
@@ -1360,7 +1468,10 @@ export function registerSuggestHost(
     }),
     vscode.window.onDidChangeActiveColorTheme(rehighlight),
     vscode.extensions.onDidChange(rehighlight),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => void syncMcp()),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("guidedCodeReview.mcpPort"))
+        void syncMcp();
       if (
         [
           "workbench.colorTheme",
@@ -1374,6 +1485,8 @@ export function registerSuggestHost(
     }),
     {
       dispose() {
+        mcpDisposed = true;
+        void syncMcp();
         for (const entry of entries.values()) {
           entry.session.close();
           entry.watchers.dispose();

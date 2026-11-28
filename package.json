@@ -30,6 +30,13 @@
           "type": "boolean",
           "default": true,
           "description": "Color inline diff source using installed TextMate grammars and the active theme. Unsupported or expensive files remain plain text."
+        },
+        "guidedCodeReview.mcpPort": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Localhost port for the optional Streamable HTTP MCP server (0 disables it). Requires a trusted workspace."
         }
       }
     },
